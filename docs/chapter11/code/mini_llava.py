@@ -247,9 +247,16 @@ if torch is not None:
     def build_vqa_batch(images: torch.Tensor, class_ids: torch.Tensor, image_token_id: int = 1):
         """构造极简 VQA 序列：[BOS=2, IMG=1, QUESTION=3, ANS_TOKEN=(10+cls), EOS=4]。"""
         bsz = images.shape[0]
+        device = class_ids.device
         ans = 10 + class_ids
         input_ids = torch.stack(
-            [torch.full((bsz,), 2), torch.full((bsz,), image_token_id), torch.full((bsz,), 3), ans, torch.full((bsz,), 4)],
+            [
+                torch.full((bsz,), 2, dtype=torch.long, device=device),
+                torch.full((bsz,), image_token_id, dtype=torch.long, device=device),
+                torch.full((bsz,), 3, dtype=torch.long, device=device),
+                ans,
+                torch.full((bsz,), 4, dtype=torch.long, device=device),
+            ],
             dim=1,
         )
         labels = input_ids.clone()

@@ -232,6 +232,18 @@ python -m unittest discover -s docs/chapter11/code/tests -v
 
 </details>
 
+### 单卡 GPU 实测参考记录（RTX 4060 Laptop 8GB，2026-12-07）
+
+环境：`NVIDIA GeForce RTX 4060 Laptop GPU` · Driver `560.94` · CUDA `12.6` · Python `3.10.20` · `torch 2.6.0+cu124`：
+
+| 实验脚本 | 关键参数 | 总耗时 | 最终指标 / 验收结果 |
+| --- | --- | ---: | --- |
+| `mini_vit.py` | `--epochs 6` | `8.50s` | `loss=0.0042`，`test_acc=100.0%` |
+| `mini_clip.py` | `--loss infonce --epochs 12` | `20.04s` | `loss=0.0001`，`R@1=100.0%` |
+| `mini_clip.py` | `--loss siglip --epochs 20` | `28.33s` | `loss=0.0168`，`R@1=100.0%` |
+| `mini_llava.py` | `--stage1-epochs 15 --stage2-epochs 20 --save-dir ...` | `16.79s` | `normal loss=0.0296 (acc=97.5%)`，`swapped=3.1478`，`zero=2.3659`，重载 `max_diff=0.00e+00` |
+| `mini_llava.py` | `--resume-from ... --stage1-epochs 1 --stage2-epochs 2` | `8.30s` | `normal loss=0.0145 (acc=100.0%)`，`swapped=3.1791`，`zero=2.5627` |
+
 ## 参考文献
 
 1. Dosovitskiy 等，2020，[An Image is Worth 16x16 Words: Transformers for Image Recognition at Scale](https://arxiv.org/abs/2010.11929)（ViT 架构与切块编码）。

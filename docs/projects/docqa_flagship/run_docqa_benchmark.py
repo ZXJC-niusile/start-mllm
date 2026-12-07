@@ -200,12 +200,75 @@ def format_compare_markdown(summaries: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def _build_transformers_caller(model_id: str):
+    """构建本地 Transformers 单卡推理回调（不依赖 vLLM 或 accelerate）。"""
+    import io
+    import torch
+    from PIL import Image
+    from transformers import AutoModelForImageTextToText, AutoProcessor
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    dtype = torch.bfloat16 if device.type == "cuda" else torch.float32
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats(device)
+    model = AutoModelForImageTextToText.from_pretrained(model_id, dtype=dtype).to(device).eval()
+    processor = AutoProcessor.from_pretrained(model_id)
+
+    def _call(messages: list[dict], _rec: dict) -> str:
+        hf_messages = []
+        for msg in messages:
+            content = msg["content"]
+            if isinstance(content, str):
+                hf_messages.append({"role": msg["role"], "content": [{"type": "text", "text": content}]})
+                continue
+            parts = []
+            for item in content:
+                if item.get("type") == "image_url":
+                    url = item["image_url"]["url"]
+                    if url.startswith("data:image/"):
+                        b64_data = url.split(",", 1)[1]
+                        img = Image.open(io.BytesIO(base64.b64decode(b64_data))).convert("RGB")
+                        parts.append({"type": "image", "image": img})
+                    else:
+                        parts.append({"type": "image", "image": url})
+                else:
+                    parts.append({"type": "text", "text": item.get("text", "")})
+            hf_messages.append({"role": msg["role"], "content": parts})
+
+        inputs = processor.apply_chat_template(
+            hf_messages,
+            tokenize=True,
+            add_generation_prompt=True,
+            return_dict=True,
+            return_tensors="pt",
+        )
+        inputs.pop("token_type_ids", None)
+        inputs = inputs.to(device)
+        with torch.no_grad():
+            generated_ids = model.generate(
+                **inputs,
+                do_sample=False,
+                max_new_tokens=256,
+            )
+        trimmed = [out[len(inp):] for inp, out in zip(inputs.input_ids, generated_ids)]
+        text = processor.batch_decode(trimmed, skip_special_tokens=True, clean_up_tokenization_spaces=False)[0]
+        return text.strip()
+
+    def _peak_vram_mb() -> float | None:
+        if device.type == "cuda":
+            return round(torch.cuda.max_memory_allocated(device) / (1024 * 1024), 1)
+        return None
+
+    return _call, _peak_vram_mb
+
+
 def run_benchmark(
     dataset_path: Path,
     route: str,
     output_path: Path,
     *,
     dry_run: bool = False,
+    backend: str = "openai",
     base_url: str | None = None,
     api_key: str | None = None,
     model_id: str | None = None,
@@ -215,13 +278,17 @@ def run_benchmark(
     records = [json.loads(line) for line in dataset_path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
     client = None
+    peak_vram_fn = None
     if not dry_run and call_fn is None:
-        from openai import OpenAI
-        client = OpenAI(
-            base_url=base_url or os.getenv("OPENAI_BASE_URL", "http://127.0.0.1:8000/v1"),
-            api_key=api_key or os.getenv("OPENAI_API_KEY", "EMPTY"),
-        )
         model_id = model_id or os.getenv("MODEL_ID", "Qwen/Qwen3-VL-4B-Instruct")
+        if backend == "transformers":
+            call_fn, peak_vram_fn = _build_transformers_caller(model_id)
+        else:
+            from openai import OpenAI
+            client = OpenAI(
+                base_url=base_url or os.getenv("OPENAI_BASE_URL", "http://127.0.0.1:8000/v1"),
+                api_key=api_key or os.getenv("OPENAI_API_KEY", "EMPTY"),
+            )
 
     rows: list[dict] = []
     for rec in records:
@@ -273,7 +340,10 @@ def run_benchmark(
         "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n",
         encoding="utf-8",
     )
-    return summarize_results(rows)
+    summary = summarize_results(rows)
+    if peak_vram_fn is not None:
+        summary["peak_vram_mb"] = peak_vram_fn()
+    return summary
 
 
 def main() -> int:
@@ -283,6 +353,7 @@ def main() -> int:
     parser.add_argument("--output", type=Path, default=None)
     parser.add_argument("--dry-run", action="store_true", help="离线冒烟校验，不调用真实接口")
     parser.add_argument("--compare", nargs="+", type=Path, default=None, help="对比多个结果 JSONL 并输出 Markdown 表")
+    parser.add_argument("--backend", choices=("openai", "transformers"), default="openai", help="推理后端：openai（API/vLLM）或 transformers（本地单卡）")
     parser.add_argument("--base-url", default=None)
     parser.add_argument("--api-key", default=None)
     parser.add_argument("--model", default=None)
@@ -302,11 +373,14 @@ def main() -> int:
         args.route,
         out,
         dry_run=args.dry_run,
+        backend=args.backend,
         base_url=args.base_url,
         api_key=args.api_key,
         model_id=args.model,
     )
     print(format_compare_markdown([summary]))
+    if summary.get("peak_vram_mb") is not None:
+        print(f"Peak CUDA allocated VRAM: {summary['peak_vram_mb']} MiB")
     return 0
 
 

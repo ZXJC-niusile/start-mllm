@@ -39,7 +39,17 @@ export OPENAI_API_KEY="你的真实密钥"
 export MODEL_ID="Qwen/Qwen3-VL-4B-Instruct"
 ```
 
-### 入口 B：本地单卡 24GB GPU（`vLLM` 服务化）
+### 入口 B：本地单卡 8GB～24GB GPU（`Transformers` 直跑，无需 `vLLM`，Windows / Linux 通用）
+
+8GB 显存单卡可直接用 `Qwen/Qwen3-VL-2B-Instruct`（BF16 实测峰值显存约 `4.3 GiB`）；24GB 单卡可将 `--model` 替换为 `Qwen/Qwen3-VL-4B-Instruct`：
+
+```bash
+python docs/projects/docqa_flagship/run_docqa_benchmark.py --backend transformers --model Qwen/Qwen3-VL-2B-Instruct --route full_page  --output output/docqa_full.jsonl
+python docs/projects/docqa_flagship/run_docqa_benchmark.py --backend transformers --model Qwen/Qwen3-VL-2B-Instruct --route ocr_assist --output output/docqa_ocr.jsonl
+python docs/projects/docqa_flagship/run_docqa_benchmark.py --backend transformers --model Qwen/Qwen3-VL-2B-Instruct --route crop_zoom  --output output/docqa_crop.jsonl
+```
+
+### 入口 C：本地单卡 24GB Linux GPU（`vLLM` 服务化）
 
 ```bash
 vllm serve Qwen/Qwen3-VL-4B-Instruct \
@@ -71,9 +81,22 @@ python docs/projects/docqa_flagship/run_docqa_benchmark.py --compare \
   docs/projects/docqa_flagship/results_crop.jsonl
 ```
 
-### 实测结果记录表（🚧 待单卡 / API 实跑回填）
+### 实测结果记录表
 
-> 以下表格留空，严格等待真实单卡 NVIDIA GPU 与云端 API 独立复跑后按实际输出回填，不预填估算数字。
+#### 1）8GB 单卡实测基线（`Qwen/Qwen3-VL-2B-Instruct`，`Transformers` BF16，`do_sample=False`，2026-12-07）
+
+- **实测环境**：`NVIDIA GeForce RTX 4060 Laptop GPU (8 GB)` · Driver `560.94` · CUDA `12.6` · Python `3.10.20` · `torch 2.6.0+cu124` · `transformers 4.57.6`
+- **评测集版本**：`DocQA-Flagship v1.0.0`（12 题 × 3 条路线 = 36 次确定性推理，错误数均为 0）
+
+| 路线 | 总准确率 | `plain_text` | `dense_table` | `scanned_doc` | `cross_page` | P50 (ms) | P95 (ms) | 峰值显存 (CUDA allocated) |
+| --- | --- | --- | --- | --- | --- | ---: | ---: | ---: |
+| `full_page`（整页图像） | **100.0%** (12/12) | 3/3 | 3/3 | 3/3 | 3/3 | `2328.2` | `8118.6` | `4259.2 MiB` |
+| `ocr_assist`（OCR 文本辅助） | **100.0%** (12/12) | 3/3 | 3/3 | 3/3 | 3/3 | `2718.9` | `12094.7` | `4384.3 MiB` |
+| `crop_zoom`（按需裁剪放大） | **100.0%** (12/12) | 3/3 | 3/3 | 3/3 | 3/3 | `2435.2` | `8694.4` | `4296.2 MiB` |
+
+> **实测结论**：在 `DocQA-Flagship v1.0.0` 清晰合成文档上，`Qwen3-VL-2B-Instruct` 直接喂整页（`full_page`）已能稳定拿到 100% 准确率；此时额外拼接 OCR 文本（`ocr_assist`）会使 P50 延迟上升 **+16.8%**、P95 上升 **+49.0%**（主因是输入上下文变长），而按需裁剪放大（`crop_zoom`）仅增加 **+4.6%** P50 延迟与 `37 MiB` 峰值显存。这说明**不要盲目给所有文档都叠 OCR 或多图裁剪**——当基座模型在整页上已能看清文字时，优先走 `full_page`；仅在低清扫描件、超密集小字表格或跨页漏检时再按需触发 `crop_zoom` / `ocr_assist`。
+
+#### 2）24GB 单卡 `Qwen/Qwen3-VL-4B-Instruct`（`vLLM` 路线，🚧 待 24GB Linux 单卡实跑回填）
 
 | 路线 | 总准确率 | `plain_text` | `dense_table` | `scanned_doc` | `cross_page` | P50 (ms) | P95 (ms) | 峰值显存 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |

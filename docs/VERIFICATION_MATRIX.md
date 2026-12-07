@@ -2,7 +2,7 @@
 
 本页如实追踪 `Start-MLLM` 每一章及旗舰项目的验证进度，明确区分 **正文完成**、**离线单测通过**、**真实 API 已跑**、**单卡 GPU 已跑** 与 **多卡 GPU 已跑**，绝不把离线通过冒充真实硬件实测。
 
-> 最近核对日期：2026-12-07（离线 CI 基准：Ubuntu Python 3.10 & Windows Python 3.13）
+> 最近核对日期：2026-12-07（离线 CI：Ubuntu Python 3.10 & Windows Python 3.13；单卡 GPU 实测：RTX 4060 Laptop 8GB / Driver 560.94 / CUDA 12.6 / Python 3.10.20 / `torch 2.6.0+cu124` / `transformers 4.57.6`）
 
 ---
 
@@ -17,17 +17,17 @@
 | **第二章 视觉编码与对齐** | ✅ | ✅ | — | 🚧 | — | `clip_contrastive_toy.py` 已验；选做 `clip_similarity_demo.py` 待实跑 |
 | **第三章 多模态生成架构** | ✅ | ✅ | — | — | — | 原理推导与主流架构速查 |
 | **第四章 数据、训练与微调** | ✅ | ✅ | — | 🚧 | — | SFT 校验、collator、DPO/GRPO 离线实验（24 项单测）已验；`lora_finetune_minimal.py` 待单卡实跑 |
-| **第五章 跑通第一个 VLM** | ✅ | ✅ | 🚧 | 🚧 | — | CLI 与边界单测已验；`Qwen3-VL-4B` 本地与 API 实测待回填 |
+| **第五章 跑通第一个 VLM** | ✅ | ✅ | 🚧 | ✅ | — | RTX 4060 8GB 已跑通 `transformers_chat.py`（`Qwen3-VL-2B-Instruct`，51.2s）；云端 API 路线待补 |
 | **第六章 评测与工程选型** | ✅ | ✅ | 🚧 | 🚧 | — | 汇总与协议单测已验；在线批量评测与 `VLMEvalKit` 待实跑 |
 | **第七章 图像问答 Demo** | ✅ | ✅ | 🚧 | 🚧 | — | 配置校验与边界单测已验；Gradio 联调截图待补 |
 | **第八章 多模态 Agent** | ✅ | ✅ | 🚧 | 🚧 | — | v1/v2 与 `crop_image` 多轮单测（16 项）已验；真实 `tool_calls` 联调待补 |
-| **第九章 推理部署与 Serving** | ✅ | ✅ | — | 🚧 | — | `vLLM` 启动与压测脚本已就绪，待单卡压测回填 |
+| **第九章 推理部署与 Serving** | ✅ | ✅ | — | 🚧 | — | `vLLM` 启动与压测脚本已就绪，待 Linux 24GB 单卡压测回填 |
 | **第十章 开源生态与项目路线** | ✅ | ✅ | — | — | — | 五大方向生态地图与三档实战选题 |
-| **第十一章 手写 ViT/CLIP/MiniLLaVA** | ✅ | ✅ | — | 🚧 | — | CPU 合成集训练 + `save_pretrained` 重载一致性已验；CIFAR-10 单卡训练待实跑 |
+| **第十一章 手写 ViT/CLIP/MiniLLaVA** | ✅ | ✅ | — | ✅ | — | RTX 4060 8GB 已跑通 MiniViT（8.5s）/ MiniCLIP（InfoNCE 20.0s, SigLIP 28.3s）/ MiniLLaVA 两阶段保存重载（16.8s, `max_diff=0`）与续训（8.3s） |
 | **第十二章 复现与多卡分布式** | ✅ | ✅ | — | — | 🚧 | 配置核查与分桶采样（4 项单测）已验；多卡 DeepSpeed/FSDP 实训待实跑 |
 | **Extra01～03（OCR/多图/长图）** | ✅ | ✅ | — | — | — | 策略拆解、Prompt 与切块代码已补齐 |
 | **Extra04（单卡 24GB 配方）** | ✅ | ✅ | — | 🚧 | — | `ms-swift` + `vLLM` 配方待单卡 24GB 实测 |
-| **[旗舰项目：文档问答三路线](./projects/docqa_flagship/README.md)** | ✅ | ✅ | 🚧 | 🚧 | — | `DocQA-Flagship v1.0.0` 生成器、三路线评测与压测单测已验；待单卡与 API 实跑 |
+| **[旗舰项目：文档问答三路线](./projects/docqa_flagship/README.md)** | ✅ | ✅ | 🚧 | ✅ | — | RTX 4060 8GB 已跑通 `Qwen3-VL-2B-Instruct` 三路线对照（12/12, 峰值显存 4.3 GiB）；24GB `vLLM` 压测待补 |
 
 ---
 
@@ -35,7 +35,8 @@
 
 | 模型主线 | 推荐后端 | 目标硬件 | 核心依赖基线 | 验证状态 | 备注 |
 | --- | --- | --- | --- | --- | --- |
-| `Qwen/Qwen3-VL-4B-Instruct` | `Transformers` / `vLLM` / `ms-swift` | 单卡 24GB（BF16） | `torch>=2.5.0`, `transformers>=4.57.0` | 🚧 待实跑回填 | 2026 主线默认推荐（Apache 2.0） |
+| `Qwen/Qwen3-VL-2B-Instruct` | `Transformers`（BF16） | 单卡 8GB+（Windows / Linux） | `torch 2.6.0+cu124`, `transformers 4.57.6` | ✅ 2026-12-07 RTX 4060 实测通过 | 第 5 章推理与 P0 三路线已跑通（峰值显存 4.3 GiB） |
+| `Qwen/Qwen3-VL-4B-Instruct` | `Transformers` / `vLLM` / `ms-swift` | 单卡 24GB（BF16） | `torch>=2.5.0`, `transformers>=4.57.0` | 🚧 待 24GB 单卡实跑回填 | 2026 主线默认推荐（Apache 2.0） |
 | `OpenGVLab/InternVL3_5-4B-HF` | `Transformers` / `LMDeploy` / `vLLM` | 单卡 24GB（BF16） | `transformers>=4.57.0` | 🚧 待实跑回填 | 密集 OCR 与表格备选主线 |
 | `google/gemma-3-4b-it` | `Transformers` / `vLLM` | 单卡 24GB（BF16） | `transformers>=4.57.0` | 🚧 待实跑回填 | 128K 长上下文备选 |
 
