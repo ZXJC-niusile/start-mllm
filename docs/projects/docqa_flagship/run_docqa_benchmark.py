@@ -1,0 +1,314 @@
+"""P0 旗舰文档问答三路线评测器：对比整页（full_page）、OCR 辅助（ocr_assist）与按需裁剪（crop_zoom）。
+
+支持：
+  - 连接任意 OpenAI 兼容接口（云端 API 或本地 vLLM 启动的 Qwen3-VL-4B-Instruct）
+  - --dry-run 离线冒烟校验（不发网络请求，验证数据读取、三路线消息构造与评分汇总）
+  - --compare 汇总多条路线的 JSONL 结果并输出按题型分类准确率 + P50/P95 延迟对比表
+
+运行示例：
+  python docs/projects/docqa_flagship/run_docqa_benchmark.py --route full_page --dry-run
+  python docs/projects/docqa_flagship/run_docqa_benchmark.py --route ocr_assist --output results_ocr.jsonl
+  python docs/projects/docqa_flagship/run_docqa_benchmark.py --compare results_full.jsonl results_ocr.jsonl results_crop.jsonl
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import math
+import os
+import re
+import struct
+import sys
+import time
+import zlib
+from pathlib import Path
+
+_DOCS = Path(__file__).resolve().parents[2]
+if str(_DOCS) not in sys.path:
+    sys.path.insert(0, str(_DOCS))
+
+from learner_io import to_data_url
+
+ROUTES = ("full_page", "ocr_assist", "crop_zoom")
+
+
+def crop_png_normalized(image_path: Path, bbox: list[float]) -> str:
+    """按归一化框 [x1, y1, x2, y2] 裁剪图像并返回 PNG data URL（优先 Pillow，无 Pillow 时纯标准库 PNG 回退）。"""
+    x1, y1, x2, y2 = [float(v) for v in bbox]
+    try:
+        import io
+        from PIL import Image
+
+        with Image.open(image_path) as img:
+            w, h = img.size
+            left, top = int(round(x1 * w)), int(round(y1 * h))
+            right, bottom = max(left + 1, int(round(x2 * w))), max(top + 1, int(round(y2 * h)))
+            cropped = img.crop((left, top, right, bottom)).convert("RGB")
+            buf = io.BytesIO()
+            cropped.save(buf, format="PNG")
+            png_bytes = buf.getvalue()
+    except ImportError:
+        raw = image_path.read_bytes()
+        pos = 8
+        width = height = color_type = 0
+        idat: list[bytes] = []
+        while pos + 8 <= len(raw):
+            length, ctype = struct.unpack(">I4s", raw[pos:pos + 8])
+            data = raw[pos + 8:pos + 8 + length]
+            pos += 12 + length
+            if ctype == b"IHDR":
+                width, height, _, color_type = struct.unpack(">IIBB", data[:10])
+            elif ctype == b"IDAT":
+                idat.append(data)
+            elif ctype == b"IEND":
+                break
+        channels = 3 if color_type == 2 else 4
+        decoded = zlib.decompress(b"".join(idat))
+        stride = 1 + width * channels
+        left, top = int(round(x1 * width)), int(round(y1 * height))
+        right, bottom = max(left + 1, int(round(x2 * width))), max(top + 1, int(round(y2 * height)))
+        cw, ch = right - left, bottom - top
+        rows = bytearray()
+        for r in range(top, bottom):
+            rs = r * stride
+            rows.append(0)
+            rows.extend(decoded[rs + 1 + left * channels : rs + 1 + right * channels])
+
+        def chunk(tag: bytes, payload: bytes) -> bytes:
+            crc = zlib.crc32(tag + payload) & 0xFFFFFFFF
+            return struct.pack(">I", len(payload)) + tag + payload + struct.pack(">I", crc)
+
+        ihdr = struct.pack(">IIBBBBB", cw, ch, 8, color_type, 0, 0, 0)
+        png_bytes = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(bytes(rows))) + chunk(b"IEND", b"")
+
+    return "data:image/png;base64," + base64.b64encode(png_bytes).decode("ascii")
+
+
+def build_messages_for_route(record: dict, dataset_dir: Path, route: str) -> list[dict]:
+    """根据所选路线构造统一 OpenAI 兼容多模态 messages。"""
+    if route not in ROUTES:
+        raise ValueError(f"Unsupported route: {route}")
+
+    content: list[dict] = []
+    for idx, rel_page in enumerate(record["pages"], start=1):
+        img_path = dataset_dir / rel_page
+        content.append({"type": "text", "text": f"第 {idx} 页图像："})
+        content.append({"type": "image_url", "image_url": {"url": to_data_url(img_path)}})
+        if route == "ocr_assist":
+            blocks = record.get("ocr_blocks", {}).get(rel_page, [])
+            ocr_lines = [f"- {b['bbox']} {b['text']}" for b in blocks]
+            content.append({
+                "type": "text",
+                "text": f"第 {idx} 页 OCR 参考（可能含少量识别误差，请以原图为准）：\n" + "\n".join(ocr_lines),
+            })
+
+    if route == "crop_zoom":
+        ev_idx = max(1, min(len(record["pages"]), int(record.get("evidence_page", 1))))
+        ev_path = dataset_dir / record["pages"][ev_idx - 1]
+        crop_url = crop_png_normalized(ev_path, record["crop_bbox"])
+        content.append({"type": "text", "text": f"第 {ev_idx} 页关键证据区域局部放大图："})
+        content.append({"type": "image_url", "image_url": {"url": crop_url}})
+
+    content.append({"type": "text", "text": f"问题：{record['question']}"})
+    return [
+        {"role": "system", "content": "你是一个严谨的文档问答助手。请严格依据图像与证据回答，不要编造不存在的数字或编号。"},
+        {"role": "user", "content": content},
+    ]
+
+
+def score_prediction(prediction: str, reference: str, match_mode: str) -> bool:
+    """按题型匹配规则判分（substring / numeric / json_fields）。"""
+    pred = (prediction or "").strip()
+    ref = (reference or "").strip()
+    if not pred or not ref:
+        return False
+    if match_mode == "substring":
+        return ref.lower() in pred.lower()
+    if match_mode == "numeric":
+        try:
+            ref_val = float(ref)
+        except ValueError:
+            return False
+        nums = re.findall(r"-?\d+(?:\.\d+)?", pred.replace(",", ""))
+        return any(math.isclose(float(n), ref_val, rel_tol=1e-4, abs_tol=1e-2) for n in nums)
+    if match_mode == "json_fields":
+        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", pred)
+        m = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
+        if not m:
+            return False
+        try:
+            pred_obj = json.loads(m.group(0))
+            ref_obj = json.loads(ref)
+        except json.JSONDecodeError:
+            return False
+        if not isinstance(pred_obj, dict) or not isinstance(ref_obj, dict):
+            return False
+        return all(str(pred_obj.get(k, "")).strip().lower() == str(v).strip().lower() for k, v in ref_obj.items())
+    raise ValueError(f"Unknown match_mode: {match_mode}")
+
+
+def percentile(values: list[float], p: float) -> float:
+    if not values:
+        return 0.0
+    xs = sorted(values)
+    k = max(0, min(len(xs) - 1, math.ceil(p * len(xs)) - 1))
+    return xs[k]
+
+
+def summarize_results(rows: list[dict]) -> dict:
+    total = len(rows)
+    ok_rows = [r for r in rows if r.get("status") == "ok"]
+    correct = sum(1 for r in ok_rows if r.get("correct"))
+    latencies = [float(r["elapsed_ms"]) for r in ok_rows if "elapsed_ms" in r]
+    by_cat: dict[str, dict[str, int]] = {}
+    for r in rows:
+        cat = r.get("category", "unknown")
+        bucket = by_cat.setdefault(cat, {"total": 0, "correct": 0})
+        bucket["total"] += 1
+        if r.get("status") == "ok" and r.get("correct"):
+            bucket["correct"] += 1
+    return {
+        "route": rows[0].get("route", "unknown") if rows else "unknown",
+        "total": total,
+        "ok": len(ok_rows),
+        "errors": total - len(ok_rows),
+        "accuracy": (correct / total) if total else 0.0,
+        "p50_ms": round(percentile(latencies, 0.50), 1),
+        "p95_ms": round(percentile(latencies, 0.95), 1),
+        "by_category": by_cat,
+    }
+
+
+def format_compare_markdown(summaries: list[dict]) -> str:
+    cats = sorted({c for s in summaries for c in s["by_category"]})
+    header = ["路线", "总准确率", "错误数", "P50 (ms)", "P95 (ms)"] + cats
+    lines = ["| " + " | ".join(header) + " |", "| " + " | ".join(["---"] * len(header)) + " |"]
+    for s in summaries:
+        row = [
+            s["route"],
+            f"{s['accuracy'] * 100:.1f}%",
+            str(s["errors"]),
+            f"{s['p50_ms']:.1f}",
+            f"{s['p95_ms']:.1f}",
+        ]
+        for c in cats:
+            b = s["by_category"].get(c, {"total": 0, "correct": 0})
+            row.append(f"{b['correct']}/{b['total']}")
+        lines.append("| " + " | ".join(row) + " |")
+    return "\n".join(lines)
+
+
+def run_benchmark(
+    dataset_path: Path,
+    route: str,
+    output_path: Path,
+    *,
+    dry_run: bool = False,
+    base_url: str | None = None,
+    api_key: str | None = None,
+    model_id: str | None = None,
+    call_fn=None,
+) -> dict:
+    dataset_dir = dataset_path.parent
+    records = [json.loads(line) for line in dataset_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+    client = None
+    if not dry_run and call_fn is None:
+        from openai import OpenAI
+        client = OpenAI(
+            base_url=base_url or os.getenv("OPENAI_BASE_URL", "http://127.0.0.1:8000/v1"),
+            api_key=api_key or os.getenv("OPENAI_API_KEY", "EMPTY"),
+        )
+        model_id = model_id or os.getenv("MODEL_ID", "Qwen/Qwen3-VL-4B-Instruct")
+
+    rows: list[dict] = []
+    for rec in records:
+        t0 = time.perf_counter()
+        try:
+            messages = build_messages_for_route(rec, dataset_dir, route)
+            if dry_run:
+                pred = rec["reference"]
+            elif call_fn is not None:
+                pred = call_fn(messages, rec)
+            else:
+                resp = client.chat.completions.create(
+                    model=model_id,
+                    messages=messages,
+                    temperature=0.0,
+                    max_tokens=256,
+                )
+                pred = (resp.choices[0].message.content or "").strip()
+            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            rows.append({
+                "id": rec["id"],
+                "route": route,
+                "category": rec["category"],
+                "evidence_page": rec["evidence_page"],
+                "reference": rec["reference"],
+                "prediction": pred,
+                "correct": score_prediction(pred, rec["reference"], rec["match_mode"]),
+                "status": "ok",
+                "elapsed_ms": elapsed_ms,
+                "error": None,
+            })
+        except Exception as exc:
+            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            rows.append({
+                "id": rec["id"],
+                "route": route,
+                "category": rec["category"],
+                "evidence_page": rec["evidence_page"],
+                "reference": rec["reference"],
+                "prediction": "",
+                "correct": False,
+                "status": "error",
+                "elapsed_ms": elapsed_ms,
+                "error": str(exc),
+            })
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(
+        "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n",
+        encoding="utf-8",
+    )
+    return summarize_results(rows)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dataset", type=Path, default=Path(__file__).resolve().parent / "dataset_v1.jsonl")
+    parser.add_argument("--route", choices=ROUTES, default="full_page")
+    parser.add_argument("--output", type=Path, default=None)
+    parser.add_argument("--dry-run", action="store_true", help="离线冒烟校验，不调用真实接口")
+    parser.add_argument("--compare", nargs="+", type=Path, default=None, help="对比多个结果 JSONL 并输出 Markdown 表")
+    parser.add_argument("--base-url", default=None)
+    parser.add_argument("--api-key", default=None)
+    parser.add_argument("--model", default=None)
+    args = parser.parse_args()
+
+    if args.compare:
+        summaries = []
+        for p in args.compare:
+            rows = [json.loads(line) for line in p.read_text(encoding="utf-8").splitlines() if line.strip()]
+            summaries.append(summarize_results(rows))
+        print(format_compare_markdown(summaries))
+        return 0
+
+    out = args.output or (args.dataset.parent / f"results_{args.route}.jsonl")
+    summary = run_benchmark(
+        args.dataset,
+        args.route,
+        out,
+        dry_run=args.dry_run,
+        base_url=args.base_url,
+        api_key=args.api_key,
+        model_id=args.model,
+    )
+    print(format_compare_markdown([summary]))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

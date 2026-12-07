@@ -17,6 +17,7 @@
 - `docs/chapter5/code/transformers_chat.py`
 - `docs/chapter5/code/openai_compatible_client.py`
 - `docs/chapter5/code/requirements.txt`
+- 交互式 Notebook（适合 Jupyter / AutoDL / Colab 逐格运行）：[first_vlm_quickstart.ipynb](./code/first_vlm_quickstart.ipynb)
 
 ## 二、方式一：用 Transformers 本地推理
 

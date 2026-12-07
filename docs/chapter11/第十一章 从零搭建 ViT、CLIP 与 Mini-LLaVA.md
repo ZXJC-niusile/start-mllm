@@ -17,6 +17,7 @@
 - [`mini_clip.py`](https://github.com/datawhalechina/start-mllm/blob/main/docs/chapter11/code/mini_clip.py)
 - [`mini_llava.py`](https://github.com/datawhalechina/start-mllm/blob/main/docs/chapter11/code/mini_llava.py)
 - [`requirements.txt`](https://github.com/datawhalechina/start-mllm/blob/main/docs/chapter11/code/requirements.txt)
+- 交互式 Notebook（CPU 即可逐格跑通 ViT/CLIP/MiniLLaVA 训练、权重保存与重载验收）：[minillava_walkthrough.ipynb](./code/minillava_walkthrough.ipynb)
 
 安装依赖（CPU 即可跑通全部合成数据实验）：
 
@@ -186,7 +187,11 @@ def prepare_multimodal_embeds(self, images, input_ids, labels):
 ### 运行与预期输出（CPU 实测）
 
 ```bash
-python docs/chapter11/code/mini_llava.py --stage1-epochs 6 --stage2-epochs 12
+# 训练并保存 config.json + model.pt + train_metrics.jsonl，同时自动校验重载一致性
+python docs/chapter11/code/mini_llava.py --stage1-epochs 6 --stage2-epochs 12 --save-dir output/mini_llava_ckpt
+
+# 从已保存目录恢复权重继续训练或推理验证
+python docs/chapter11/code/mini_llava.py --resume-from output/mini_llava_ckpt --stage1-epochs 0 --stage2-epochs 2
 ```
 
 典型输出：

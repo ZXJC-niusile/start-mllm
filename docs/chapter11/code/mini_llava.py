@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import math
 from pathlib import Path
 import sys
@@ -178,10 +179,40 @@ if torch is not None:
     class MiniLLaVA(nn.Module):
         def __init__(self, image_token_id: int = 1, vocab_size: int = 32, d_vis: int = 64, d_lm: int = 64) -> None:
             super().__init__()
+            self.config = {
+                "model_type": "mini_llava",
+                "image_token_id": int(image_token_id),
+                "vocab_size": int(vocab_size),
+                "d_vis": int(d_vis),
+                "d_lm": int(d_lm),
+            }
             self.image_token_id = image_token_id
             self.vision_encoder = MiniViT(image_size=32, patch_size=8, embed_dim=d_vis, depth=2, num_heads=4, num_classes=4)
             self.connector = MLPConnector(d_vis, d_lm)
             self.llm = MiniCausalLM(vocab_size=vocab_size, dim=d_lm, depth=2)
+
+        def save_pretrained(self, save_dir: str | Path) -> Path:
+            """以 Hugging Face 风格目录保存 config.json 与权重文件 model.pt。"""
+            out = Path(save_dir)
+            out.mkdir(parents=True, exist_ok=True)
+            (out / "config.json").write_text(json.dumps(self.config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            torch.save(self.state_dict(), out / "model.pt")
+            return out
+
+        @classmethod
+        def from_pretrained(cls, load_dir: str | Path, map_location: str | torch.device = "cpu") -> "MiniLLaVA":
+            """从 save_pretrained 导出的目录重建结构并恢复权重。"""
+            src = Path(load_dir)
+            cfg = json.loads((src / "config.json").read_text(encoding="utf-8"))
+            model = cls(
+                image_token_id=cfg["image_token_id"],
+                vocab_size=cfg["vocab_size"],
+                d_vis=cfg["d_vis"],
+                d_lm=cfg["d_lm"],
+            )
+            state = torch.load(src / "model.pt", map_location=map_location, weights_only=True)
+            model.load_state_dict(state)
+            return model
 
         def set_training_stage(self, stage: int) -> None:
             for p in self.vision_encoder.parameters():
@@ -229,6 +260,8 @@ if torch is not None:
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument("--stage1-epochs", type=int, default=6)
         parser.add_argument("--stage2-epochs", type=int, default=12)
+        parser.add_argument("--save-dir", type=str, default="", help="可选：保存 config.json、model.pt 与 train_metrics.jsonl 并校验重载一致性")
+        parser.add_argument("--resume-from", type=str, default="", help="可选：从已保存目录恢复 MiniLLaVA 权重继续训练或推理")
         args = parser.parse_args()
 
         torch.manual_seed(42)
@@ -237,7 +270,13 @@ if torch is not None:
         tr_imgs, tr_cls = train_ds.tensors[0].to(device), train_ds.tensors[1].to(device)
         te_imgs, te_cls = test_ds.tensors[0].to(device), test_ds.tensors[1].to(device)
 
-        model = MiniLLaVA(image_token_id=1, vocab_size=20, d_vis=64, d_lm=64).to(device)
+        if args.resume_from:
+            model = MiniLLaVA.from_pretrained(args.resume_from, map_location=device).to(device)
+            print(f"[MiniLLaVA] Resumed checkpoint from {args.resume_from}")
+        else:
+            model = MiniLLaVA(image_token_id=1, vocab_size=20, d_vis=64, d_lm=64).to(device)
+
+        metrics_log: list[dict] = []
 
         # Stage 1: 冻结 Vision + LLM，只训练 Connector
         model.set_training_stage(stage=1)
@@ -252,6 +291,7 @@ if torch is not None:
             assert all(p.grad is None for p in model.llm.parameters())
             assert any(p.grad is not None and p.grad.abs().sum().item() > 0 for p in model.connector.parameters())
             opt1.step()
+            metrics_log.append({"stage": 1, "epoch": epoch, "loss": round(float(loss.item()), 6)})
             print(f"[MiniLLaVA Stage 1] epoch {epoch}/{args.stage1_epochs} loss={loss.item():.4f}")
 
         # Stage 2: 联合训练 Connector + LLM
@@ -263,6 +303,7 @@ if torch is not None:
             opt2.zero_grad()
             loss.backward()
             opt2.step()
+            metrics_log.append({"stage": 2, "epoch": epoch, "loss": round(float(loss.item()), 6)})
             if epoch % 3 == 0 or epoch == args.stage2_epochs:
                 print(f"[MiniLLaVA Stage 2] epoch {epoch}/{args.stage2_epochs} loss={loss.item():.4f}")
 
@@ -282,6 +323,19 @@ if torch is not None:
             acc = float((ans_preds == (10 + te_cls)).float().mean().item())
 
         print(f"Visual evidence check: normal loss={loss_normal.item():.4f} (acc={acc*100:.1f}%), swapped={loss_swapped.item():.4f}, zero={loss_zero.item():.4f}")
+        if args.save_dir:
+            saved = model.save_pretrained(args.save_dir)
+            (saved / "train_metrics.jsonl").write_text(
+                "\n".join(json.dumps(m, ensure_ascii=False) for m in metrics_log) + "\n",
+                encoding="utf-8",
+            )
+            reloaded = MiniLLaVA.from_pretrained(saved, map_location=device).to(device).eval()
+            with torch.no_grad():
+                logits_ref, _ = model(te_imgs[:4], te_ids[:4], te_lbls[:4])
+                logits_reloaded, _ = reloaded(te_imgs[:4], te_ids[:4], te_lbls[:4])
+            max_diff = float((logits_ref - logits_reloaded).abs().max().item())
+            assert max_diff < 1e-6, f"导出重载前后 logits 偏差过大: {max_diff}"
+            print(f"[MiniLLaVA] Saved & verified reload consistency at {saved} (max_diff={max_diff:.2e})")
         if args.stage2_epochs >= 10:
             assert acc >= 0.85
             assert loss_normal.item() < loss_swapped.item()
