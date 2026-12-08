@@ -162,6 +162,37 @@ class DocQAFlagshipTests(unittest.TestCase):
             )
             self.assertNotEqual(proc.returncode, 0, "Missing image in dry-run must return non-zero exit code")
 
+    def test_local_http_server_mock_concurrency(self):
+        import threading
+        import serve_transformers_http as srv
+
+        engine = srv.InferenceEngine("mock-model", max_image_side=1280, mock=True)
+        server = srv.make_http_server("127.0.0.1", 0, engine)
+        port = server.server_address[1]
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp_dir = Path(tmp)
+                ds_mod.build_dataset(tmp_dir)
+                img = tmp_dir / "images" / "notice_p1.png"
+                res = load_mod.run_load_test(
+                    img,
+                    "测试问题",
+                    num_requests=4,
+                    concurrency=2,
+                    base_url=f"http://127.0.0.1:{port}/v1",
+                    api_key="EMPTY",
+                    model_id="mock-model",
+                )
+                self.assertEqual(res["ok"], 4)
+                self.assertEqual(res["errors"], 0)
+                self.assertIn("queue_p50_ms", res)
+                self.assertIn("infer_p50_ms", res)
+        finally:
+            server.shutdown()
+            server.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

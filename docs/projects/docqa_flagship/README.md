@@ -176,9 +176,13 @@ python docs/projects/docqa_flagship/benchmark_vllm_load.py \
   --output docs/projects/docqa_flagship/vllm_load_c4.jsonl
 ```
 
-| 硬件 / 驱动 / CUDA / vLLM 版本 | 并发数 | 请求数 | 错误率 | QPS | P50 (ms) | P95 (ms) |
-| --- | ---: | ---: | --- | --- | --- | --- |
-| _待实测回填_ | 1 / 4 / 8 | 20 | _待实测_ | _待实测_ | _待实测_ | _待实测_ |
+| 硬件 / 驱动 / CUDA / 后端版本 | 并发数 | 请求数 | 错误率 | QPS | 排队 P50 / P95 (ms) | 推理 P50 / P95 (ms) | 端到端 P50 / P95 (ms) | 峰值显存 |
+| --- | ---: | ---: | ---: | ---: | --- | --- | --- | ---: |
+| RTX 4060 8GB · `serve_transformers_http.py` (`Qwen3-VL-2B`, `1280px`) | 1（串行） | 6 | `0.0%` | `1.83` | `0.0 / 0.0` | `385.2 / 1300.9` | `391.1 / 1304.9` | `4154.7 MiB` |
+| RTX 4060 8GB · `serve_transformers_http.py` (`Qwen3-VL-2B`, `1280px`) | 2（并发 2） | 6 | `0.0%` | `2.53` | `379.3 / 422.4` | `388.3 / 424.8` | `786.7 / 807.1` | `4154.7 MiB` |
+| 24GB Linux 单卡 · `vLLM`（`Qwen3-VL-4B`） | 1 / 4 / 8 | 20 | _待实测_ | _待实测_ | _待实测_ | _待实测_ | _待实测_ | _待实测_ |
+
+> 本机 HTTP 压测原始请求日志已归档：[load_c1.jsonl](./results/rtx4060_http_load/load_c1.jsonl) · [load_c2.jsonl](./results/rtx4060_http_load/load_c2.jsonl)；完整离线实操步骤见 [可离线本地实验讲义](../OFFLINE_LAB_MANUAL.md)。
 
 ---
 
