@@ -32,6 +32,15 @@ class ReproAuditorTests(unittest.TestCase):
         self.assertEqual(plan["global_batch_size"], 64)
         self.assertTrue(plan["distributed"])
 
+        # 覆盖奇数批次数（如 5 批分给 2 个 rank），各 rank 步数必须严格相等防止 AllReduce 死锁
+        odd_batches = [[0], [1], [2], [3], [4]]
+        r0 = ddp_mod.shard_batches_for_rank(odd_batches, rank=0, world_size=2)
+        r1 = ddp_mod.shard_batches_for_rank(odd_batches, rank=1, world_size=2)
+        self.assertEqual(len(r0), len(r1))
+        self.assertEqual(len(r0), 2)
+        self.assertEqual(r0, [[0], [2]])
+        self.assertEqual(r1, [[1], [3]])
+
 
 if __name__ == "__main__":
     unittest.main()

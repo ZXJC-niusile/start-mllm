@@ -39,6 +39,16 @@ def build_ddp_plan(world_size: int, batch_size: int, grad_accum: int) -> dict:
     }
 
 
+def shard_batches_for_rank(batches: list[list[int]], rank: int, world_size: int) -> list[list[int]]:
+    """按 world_size 严格对齐各 rank 步数，避免奇数批次数导致 DDP AllReduce 死锁。"""
+    if world_size < 1:
+        raise ValueError("world_size 须 >= 1")
+    if not (0 <= rank < world_size):
+        raise ValueError(f"rank 须满足 0 <= rank < {world_size}")
+    usable = (len(batches) // world_size) * world_size
+    return batches[:usable][rank::world_size]
+
+
 def main() -> int:
     import torch
     import torch.distributed as dist
@@ -103,7 +113,7 @@ def main() -> int:
         opt.zero_grad()
         total_loss = 0.0
         batches = build_length_grouped_batches(pseudo_lengths, batch_size=args.batch_size, seed=42 + epoch)
-        my_batches = batches[rank::world_size]
+        my_batches = shard_batches_for_rank(batches, rank=rank, world_size=world_size)
         for step, idxs in enumerate(my_batches, start=1):
             idx_t = torch.tensor(idxs, dtype=torch.long, device=device)
             xb, yb = tr_imgs[idx_t], tr_cls[idx_t]

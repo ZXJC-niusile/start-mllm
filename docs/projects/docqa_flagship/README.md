@@ -98,23 +98,37 @@ python docs/projects/docqa_flagship/run_docqa_benchmark.py --compare \
 | --- | --- | ---: | --- | --- | --- | --- | --- | ---: | ---: | ---: |
 | `full_page`（整页图像） | **87.5%** (14/16) | 0 | 3/3 | 3/3 | 3/3 | 3/3 | **2/4** | `8521.9` | `34939.5` | `7541.7 MiB` |
 | `auto_crop`（模型自主定位裁剪） | **93.8%** (15/16) | 0 | 3/3 | 3/3 | 3/3 | 3/3 | **3/4** | `12521.7` | `85154.8` | `7885.0 MiB` |
-| `real_ocr`（真实 RapidOCR 整页注入） | **75.0%** (12/16) | 2 | 3/3 | 3/3 | **2/3** | 3/3 | **1/4** | `16639.2` | `94807.5` | `12067.1 MiB` |
+| `real_ocr`（未加预算：整页 RapidOCR 直塞） | **75.0%** (12/16) | 2 (OOM) | 3/3 | 3/3 | **2/3** | 3/3 | **1/4** | `16639.2` | `94807.5` | `12067.1 MiB` |
+| `real_ocr`（**8GB 预算版**：`900` 字符筛选 + `1280px` 上限） | **75.0%** (12/16) | **0** | 3/3 | 3/3 | **1/3** | 3/3 | **2/4** | `12414.0` | `35982.3` | **`5056.0 MiB`** |
 | `crop_zoom`（标注框裁剪上界） | **93.8%** (15/16) | 0 | 3/3 | 3/3 | 3/3 | 3/3 | **3/4** | `7409.4` | `25125.8` | `7652.8 MiB` |
 | `ocr_assist`（模拟 OCR 上界） | **100.0%** (16/16) | 0 | 3/3 | 3/3 | 3/3 | 3/3 | **4/4** | `3086.1` | `49906.8` | `8245.0 MiB` |
 
-> **实测结论与典型错题复盘**：
-> - **普通清晰页（前 12 题）**：除 `real_ocr` 在 `scanned_doc` 因 OCR 噪声误识丢掉 1 题外，其余四条路线均达到 `12/12`，无需盲目叠 OCR 或裁剪。
-> - **为何真实 `real_ocr`（75.0%）反而低于模拟上界 `ocr_assist`（100.0%）甚至低于 `full_page`（87.5%）**：在 `1800×2400` 36 行密集账表上，真实 RapidOCR 会扫出大量冗长且带噪点的文本块，直接把输入上下文与高分视觉 token 叠加推高到 `12067.1 MiB`（在 8GB 显卡上触发 2 例真实显存溢出报错），同时 `P95` 飙升至 `94.8s`。这在工程上非常关键：**把整页未过滤的真实 OCR 文本直接塞进小显存 VLM，可能既拉低准确率又引爆显存**；应先做关键区检索/裁剪过滤，再按需注字。
-> - **`auto_crop` 是 8GB 单卡最稳的提分路线**：不借任何人工标注框，两阶段 `auto_crop` 将准确率从 `87.5%` 追平到标注上界 **`93.8%`**（`fine_print_hard 3/4`），峰值显存控制在 8GB 内（`7885.0 MiB`、0 报错），代价是两次前向使 P50 从 `8.5s` 升至 `12.5s`。完整参考交付报告见 [毕业项目参考样例：RTX 4060 文档问答对比评测](../capstone_example_docqa.md)。
+> **8GB 显存预算改造前后对照（[results_real_ocr.jsonl](./results/rtx4060_qwen3_vl_2b_v1.1/results_real_ocr.jsonl) vs [results_real_ocr_budgeted.jsonl](./results/rtx4060_qwen3_vl_2b_v1.1/results_real_ocr_budgeted.jsonl)）**：
+> - 引入问题关键词筛选（`--max-ocr-chars 900`）+ 图像最长边上限（`--max-image-side 1280`）+ 逐题 `empty_cache()` 后，**2 例 CUDA OOM（`docqa-013` / `docqa-014`）彻底清零**，峰值显存从 **`12067.1 MiB` 骤降至 `5056.0 MiB`（-58.1%）**，P95 延迟从 `94.8s` 降至 `36.0s`（-62.0%）。
+> - 逐题复核筛选日志确认：**筛选未丢掉任何关键文本**（`docqa-013` 从 221 块精简到 28 块并答对 `CHK-7391`；`docqa-007`/`009` 均保留全部 OCR 块，错答根因是 RapidOCR 对噪点扫描图的字符误识 `70.00→00' 02`、`OK-318→0K-318`）。
 
-### 启动端到端 PDF 拆页与路线对比 Web Demo
+### 启动端到端 PDF 拆页与路线对比 Web Demo（已实测单页 & 多页 PDF）
 
-支持直接上传 PDF（需 `pymupdf`）或文档图片，在界面上实时对比 `full_page` 与两阶段 `auto_crop`：
+仓库自带 2 份可再分发样例 PDF（由 [build_pdf_ext_dataset.py](./build_pdf_ext_dataset.py) 确定性生成，保留原 16 题为回归集）：
+- 单页密集账单：[sample_single_table.pdf](./samples/sample_single_table.pdf)（1 页，含 `SKU-020` 微缩行与底部审计码）
+- 两页扫描审计：[sample_multipage_audit.pdf](./samples/sample_multipage_audit.pdf)（2 页，含跨页求和与第 2 页低对比度审计员编号）
+
+启动命令（界面清晰标明最多 4 页、150 DPI、`1280px` 图像上限与 `900` 字符 OCR 预算）：
 
 ```bash
-pip install gradio pymupdf
-python docs/projects/docqa_flagship/app_docqa_demo.py --backend transformers --model Qwen/Qwen3-VL-2B-Instruct
+pip install gradio pymupdf rapidocr-onnxruntime
+python docs/projects/docqa_flagship/app_docqa_demo.py --backend transformers --model Qwen/Qwen3-VL-2B-Instruct --max-pages 4 --max-image-side 1280 --max-ocr-chars 900
 ```
+
+**RTX 4060 8GB 端到端 PDF 拆页（PyMuPDF 150 DPI）+ 三路线实测结果**（峰值显存 `6665.5 MiB`，0 OOM；原始归档：[results_full_page.jsonl](./results/rtx4060_qwen3_vl_2b_pdf_ext/results_full_page.jsonl) · [results_auto_crop.jsonl](./results/rtx4060_qwen3_vl_2b_pdf_ext/results_auto_crop.jsonl) · [results_real_ocr.jsonl](./results/rtx4060_qwen3_vl_2b_pdf_ext/results_real_ocr.jsonl)）：
+
+| 路线 | 总准确率 | `pdf-ext-001` (1p 小字表) | `pdf-ext-002` (1p 尾注码) | `pdf-ext-003` (2p 跨页算术) | `pdf-ext-004` (2p 扫描微缩码) | P50 (ms) | P95 (ms) |
+| --- | --- | :---: | :---: | :---: | :---: | ---: | ---: |
+| `full_page`（`1280px`） | **50.0%** (2/4) | ✅ `461.50` | ❌ `E5L-4823-M3` | ✅ `400.0` | ❌ `AUD-7104-09` | `1583.3` | `2863.1` |
+| `auto_crop`（两阶段裁剪） | **50.0%** (2/4) | ✅ `461.50` | ❌ `E5L-4823-M3` | ✅ `400` | ❌ `AUD-7104-09` | `4798.1` | `8969.4` |
+| `real_ocr`（8GB 预算筛选） | **75.0%** (3/4) | ✅ `461.50` | ❌ `BIL-4829-H3` | ✅ `400` | **✅ `AUD-7104-Q9`** | `10047.7` | `19839.1` |
+
+> **逐题增益拆解**：在两页低对比度扫描 PDF（`pdf-ext-004`）上，`full_page` 与 `auto_crop` 均把 `Q` 误读为 `0`（`AUD-7104-09`），**加预算筛选后的 `real_ocr` 成功纠回 `AUD-7104-Q9`**，总准确率从 `50%` 提升至 `75%`，代价是 P50 增加 `+8.5s`、P95 增加 `+17.0s`，且峰值显存稳定控制在 `6.5 GiB` 内。
 
 #### 2）24GB 单卡 `Qwen/Qwen3-VL-4B-Instruct`（`vLLM` 路线，🚧 待 24GB Linux 单卡实跑回填）
 

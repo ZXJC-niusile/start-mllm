@@ -154,6 +154,54 @@ def extract_real_ocr_blocks(img_path: Path) -> list[dict]:
     return blocks
 
 
+def filter_ocr_blocks_for_question(
+    blocks: list[dict],
+    question: str,
+    *,
+    max_chars: int = 900,
+) -> tuple[list[dict], dict]:
+    """按问题关键词相关性与字符预算筛选 OCR 块，防止长页全量 OCR 撑爆 8GB 显存。"""
+    raw_count = len(blocks)
+    if max_chars <= 0 or not blocks:
+        total_chars = sum(len(str(b.get("text", ""))) for b in blocks)
+        return blocks, {"raw_blocks": raw_count, "kept_blocks": raw_count, "kept_chars": total_chars}
+
+    # 提取问题中的英文/数字 token 与中文词元作为相关性线索
+    tokens = {t.lower() for t in re.findall(r"[A-Za-z0-9][A-Za-z0-9._-]*", question) if len(t) >= 2}
+    # 补充拆分连字符（如 NODE-024 -> node, 024）
+    for tok in list(tokens):
+        for part in re.split(r"[-_./]", tok):
+            if len(part) >= 2:
+                tokens.add(part)
+
+    scored: list[tuple[float, int, dict]] = []
+    for idx, b in enumerate(blocks):
+        txt = str(b.get("text", ""))
+        low = txt.lower()
+        hits = sum(2.0 if t in low else 0.0 for t in tokens)
+        # 轻度保留页眉（前 2 块）与页脚（后 2 块），防止漏掉标题/尾注
+        pos_bonus = 0.5 if (idx < 2 or idx >= raw_count - 2) else 0.0
+        scored.append((hits + pos_bonus, idx, b))
+
+    # 按得分降序挑块直到达到字符预算，再按原阅读顺序排回
+    scored.sort(key=lambda x: (-x[0], x[1]))
+    chosen_indices: list[int] = []
+    used_chars = 0
+    for _score, idx, b in scored:
+        line_len = len(str(b.get("text", ""))) + 24
+        if chosen_indices and used_chars + line_len > max_chars:
+            continue
+        chosen_indices.append(idx)
+        used_chars += line_len
+        if used_chars >= max_chars:
+            break
+
+    chosen_indices.sort()
+    kept = [blocks[i] for i in chosen_indices]
+    kept_chars = sum(len(str(b.get("text", ""))) for b in kept)
+    return kept, {"raw_blocks": raw_count, "kept_blocks": len(kept), "kept_chars": kept_chars}
+
+
 def build_messages_for_route(
     record: dict,
     dataset_dir: Path,
@@ -161,6 +209,8 @@ def build_messages_for_route(
     *,
     override_crop: tuple[int, list[float]] | None = None,
     ocr_extractor=None,
+    max_ocr_chars: int = 900,
+    ocr_stats_out: dict | None = None,
 ) -> list[dict]:
     """根据所选路线构造统一 OpenAI 兼容多模态 messages。"""
     if route not in ROUTES:
@@ -180,11 +230,16 @@ def build_messages_for_route(
             })
         elif route == "real_ocr":
             extractor = ocr_extractor or extract_real_ocr_blocks
-            blocks = extractor(img_path)
+            raw_blocks = extractor(img_path)
+            blocks, st = filter_ocr_blocks_for_question(raw_blocks, record["question"], max_chars=max_ocr_chars)
+            if ocr_stats_out is not None:
+                ocr_stats_out["raw_blocks"] = ocr_stats_out.get("raw_blocks", 0) + st["raw_blocks"]
+                ocr_stats_out["kept_blocks"] = ocr_stats_out.get("kept_blocks", 0) + st["kept_blocks"]
+                ocr_stats_out["kept_chars"] = ocr_stats_out.get("kept_chars", 0) + st["kept_chars"]
             ocr_lines = [f"- {b['bbox']} {b['text']}" for b in blocks] if blocks else ["（OCR 未检出有效文本）"]
             content.append({
                 "type": "text",
-                "text": f"第 {idx} 页本地 RapidOCR 真实识别结果（可能含漏识或误识，请结合原图核对）：\n" + "\n".join(ocr_lines),
+                "text": f"第 {idx} 页本地 RapidOCR 筛选后识别结果（可能含漏识或误识，请结合原图核对）：\n" + "\n".join(ocr_lines),
             })
 
     if route in ("crop_zoom", "auto_crop"):
@@ -323,8 +378,8 @@ def format_compare_markdown(summaries: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def _build_transformers_caller(model_id: str):
-    """构建本地 Transformers 单卡推理回调（不依赖 vLLM 或 accelerate）。"""
+def _build_transformers_caller(model_id: str, *, max_image_side: int = 0):
+    """构建本地 Transformers 单卡推理回调（不依赖 vLLM 或 accelerate；支持 8GB 显存图像尺寸预算）。"""
     import io
     import torch
     from PIL import Image
@@ -336,6 +391,13 @@ def _build_transformers_caller(model_id: str):
         torch.cuda.reset_peak_memory_stats(device)
     model = AutoModelForImageTextToText.from_pretrained(model_id, dtype=dtype).to(device).eval()
     processor = AutoProcessor.from_pretrained(model_id)
+
+    def _resize_if_needed(img: Image.Image) -> Image.Image:
+        if max_image_side > 0 and max(img.size) > max_image_side:
+            w, h = img.size
+            scale = max_image_side / float(max(w, h))
+            return img.resize((max(1, int(round(w * scale))), max(1, int(round(h * scale)))), Image.LANCZOS)
+        return img
 
     def _call(messages: list[dict], _rec: dict) -> str:
         hf_messages = []
@@ -350,7 +412,7 @@ def _build_transformers_caller(model_id: str):
                     url = item["image_url"]["url"]
                     if url.startswith("data:image/"):
                         b64_data = url.split(",", 1)[1]
-                        img = Image.open(io.BytesIO(base64.b64decode(b64_data))).convert("RGB")
+                        img = _resize_if_needed(Image.open(io.BytesIO(base64.b64decode(b64_data))).convert("RGB"))
                         parts.append({"type": "image", "image": img})
                     else:
                         parts.append({"type": "image", "image": url})
@@ -367,15 +429,20 @@ def _build_transformers_caller(model_id: str):
         )
         inputs.pop("token_type_ids", None)
         inputs = inputs.to(device)
-        with torch.no_grad():
-            generated_ids = model.generate(
-                **inputs,
-                do_sample=False,
-                max_new_tokens=256,
-            )
-        trimmed = [out[len(inp):] for inp, out in zip(inputs.input_ids, generated_ids)]
-        text = processor.batch_decode(trimmed, skip_special_tokens=True, clean_up_tokenization_spaces=False)[0]
-        return text.strip()
+        try:
+            with torch.no_grad():
+                generated_ids = model.generate(
+                    **inputs,
+                    do_sample=False,
+                    max_new_tokens=256,
+                )
+            trimmed = [out[len(inp):] for inp, out in zip(inputs.input_ids, generated_ids)]
+            text = processor.batch_decode(trimmed, skip_special_tokens=True, clean_up_tokenization_spaces=False)[0]
+            return text.strip()
+        finally:
+            del inputs
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
 
     def _peak_vram_mb() -> float | None:
         if device.type == "cuda":
@@ -395,6 +462,8 @@ def run_benchmark(
     base_url: str | None = None,
     api_key: str | None = None,
     model_id: str | None = None,
+    max_ocr_chars: int = 900,
+    max_image_side: int = 0,
     call_fn=None,
 ) -> dict:
     dataset_dir = dataset_path.parent
@@ -405,7 +474,7 @@ def run_benchmark(
     if not dry_run and call_fn is None:
         model_id = model_id or os.getenv("MODEL_ID", "Qwen/Qwen3-VL-4B-Instruct")
         if backend == "transformers":
-            call_fn, peak_vram_fn = _build_transformers_caller(model_id)
+            call_fn, peak_vram_fn = _build_transformers_caller(model_id, max_image_side=max_image_side)
         else:
             from openai import OpenAI
             client = OpenAI(
@@ -430,6 +499,7 @@ def run_benchmark(
         try:
             predicted_crop = None
             crop_parsed = None
+            ocr_stats: dict = {}
             if route == "auto_crop" and not dry_run:
                 loc_msgs = build_auto_crop_locate_messages(rec, dataset_dir)
                 loc_raw = _invoke(loc_msgs, rec)
@@ -440,6 +510,8 @@ def run_benchmark(
                 dataset_dir,
                 route,
                 override_crop=predicted_crop,
+                max_ocr_chars=max_ocr_chars,
+                ocr_stats_out=ocr_stats if route == "real_ocr" else None,
                 ocr_extractor=(lambda _p: [{"bbox": [0, 0, 10, 10], "text": "DRY_RUN_OCR"}]) if (dry_run and route == "real_ocr") else None,
             )
             if dry_run:
@@ -463,6 +535,8 @@ def run_benchmark(
                 row["predicted_page"] = predicted_crop[0]
                 row["predicted_bbox"] = predicted_crop[1]
                 row["crop_parsed"] = crop_parsed
+            if ocr_stats:
+                row["ocr_stats"] = ocr_stats
             rows.append(row)
         except Exception as exc:
             elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -498,6 +572,8 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="离线冒烟校验，不调用真实接口")
     parser.add_argument("--compare", nargs="+", type=Path, default=None, help="对比多个结果 JSONL 并输出 Markdown 表")
     parser.add_argument("--backend", choices=("openai", "transformers"), default="openai", help="推理后端：openai（API/vLLM）或 transformers（本地单卡）")
+    parser.add_argument("--max-ocr-chars", type=int, default=900, help="real_ocr 筛选后最大字符预算（0 表示不限）")
+    parser.add_argument("--max-image-side", type=int, default=0, help="transformers 后端图像最长边像素上限（0 表示不缩放，8GB 单卡建议 1280）")
     parser.add_argument("--base-url", default=None)
     parser.add_argument("--api-key", default=None)
     parser.add_argument("--model", default=None)
@@ -521,6 +597,8 @@ def main() -> int:
         base_url=args.base_url,
         api_key=args.api_key,
         model_id=args.model,
+        max_ocr_chars=args.max_ocr_chars,
+        max_image_side=args.max_image_side,
     )
     print(format_compare_markdown([summary]))
     if summary.get("peak_vram_mb") is not None:

@@ -113,6 +113,13 @@ class DocQAFlagshipTests(unittest.TestCase):
             self.assertTrue(res["crop_parsed"])
             self.assertEqual(res["answer"], "REL-2026-04")
 
+            # 验证 OCR 关键词筛选与字符预算不会丢掉命中问题的关键行
+            many_blocks = [{"bbox": [0, i * 10, 100, i * 10 + 8], "text": f"FILLER ROW {i:03d} DATA 12345"} for i in range(40)]
+            many_blocks[23] = {"bbox": [0, 230, 200, 240], "text": "NODE-024 CHECK-CODE CHK-7391"}
+            kept, st = bench_mod.filter_ocr_blocks_for_question(many_blocks, "NODE-024 的 CHECK-CODE 是什么？", max_chars=240)
+            self.assertLess(st["kept_blocks"], st["raw_blocks"])
+            self.assertTrue(any("CHK-7391" in b["text"] for b in kept))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -29,7 +29,11 @@ from run_docqa_benchmark import (
     parse_predicted_crop,
 )
 
-SUPPORTED_DEMO_ROUTES = ("full_page", "auto_crop")
+SUPPORTED_DEMO_ROUTES = ("full_page", "auto_crop", "real_ocr")
+DEFAULT_MAX_PAGES = 4
+DEFAULT_DPI = 150
+DEFAULT_MAX_IMAGE_SIDE = 1280
+DEFAULT_MAX_OCR_CHARS = 900
 
 
 def render_pdf_to_pngs(pdf_path: Path, out_dir: Path, *, max_pages: int = 4, dpi: int = 150) -> list[Path]:
@@ -72,8 +76,11 @@ def answer_document_question(
     question: str,
     route: str,
     invoke_fn,
+    *,
+    max_ocr_chars: int = DEFAULT_MAX_OCR_CHARS,
+    ocr_extractor=None,
 ) -> dict:
-    """按 full_page 或 auto_crop 路线执行一次端到端文档问答。"""
+    """按 full_page / auto_crop / real_ocr 路线执行一次端到端文档问答。"""
     if route not in SUPPORTED_DEMO_ROUTES:
         raise ValueError(f"不支持的 Demo 路线: {route}（可选: {SUPPORTED_DEMO_ROUTES}）")
     if not pages:
@@ -82,7 +89,6 @@ def answer_document_question(
         raise ValueError("问题不能为空")
 
     t0 = time.perf_counter()
-    # 使用相对或绝对路径均可，dataset_dir 设为根目录/首个父目录
     dataset_dir = pages[0].parent
     rel_pages = [p.name if p.parent == dataset_dir else str(p) for p in pages]
     record = {
@@ -96,13 +102,22 @@ def answer_document_question(
 
     predicted_crop = None
     crop_parsed = None
+    ocr_stats: dict = {}
     if route == "auto_crop":
         loc_msgs = build_auto_crop_locate_messages(record, dataset_dir)
         loc_raw = invoke_fn(loc_msgs, record)
         pred_page, pred_bbox, crop_parsed = parse_predicted_crop(loc_raw, len(rel_pages))
         predicted_crop = (pred_page, pred_bbox)
 
-    messages = build_messages_for_route(record, dataset_dir, route, override_crop=predicted_crop)
+    messages = build_messages_for_route(
+        record,
+        dataset_dir,
+        route,
+        override_crop=predicted_crop,
+        max_ocr_chars=max_ocr_chars,
+        ocr_extractor=ocr_extractor,
+        ocr_stats_out=ocr_stats if route == "real_ocr" else None,
+    )
     answer = invoke_fn(messages, record)
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
     return {
@@ -112,17 +127,26 @@ def answer_document_question(
         "elapsed_ms": elapsed_ms,
         "predicted_crop": predicted_crop,
         "crop_parsed": crop_parsed,
+        "ocr_stats": ocr_stats or None,
     }
 
 
-def launch_gradio(backend: str, model_id: str, base_url: str | None, api_key: str | None, max_pages: int) -> int:
+def launch_gradio(
+    backend: str,
+    model_id: str,
+    base_url: str | None,
+    api_key: str | None,
+    max_pages: int,
+    max_image_side: int,
+    max_ocr_chars: int,
+) -> int:
     try:
         import gradio as gr  # type: ignore
     except ImportError as exc:
         raise SystemExit("请先安装 Gradio：pip install gradio") from exc
 
     if backend == "transformers":
-        invoke_fn, _ = _build_transformers_caller(model_id)
+        invoke_fn, _ = _build_transformers_caller(model_id, max_image_side=max_image_side)
     else:
         from openai import OpenAI
 
@@ -145,25 +169,34 @@ def launch_gradio(backend: str, model_id: str, base_url: str | None, api_key: st
             return "请先上传 PDF 或文档图片。", ""
         with tempfile.TemporaryDirectory() as tmp:
             pages = prepare_document_pages(file_obj, Path(tmp), max_pages=max_pages)
-            res = answer_document_question(pages, question, route, invoke_fn)
-        meta = f"路线：{res['route']} | 页数：{res['num_pages']} | 耗时：{res['elapsed_ms']} ms"
+            res = answer_document_question(pages, question, route, invoke_fn, max_ocr_chars=max_ocr_chars)
+        meta = (
+            f"路线：{res['route']} | 页数：{res['num_pages']}/{max_pages} | "
+            f"图像上限：{max_image_side or '原图'}px | 耗时：{res['elapsed_ms']} ms"
+        )
         if res["predicted_crop"] is not None:
             meta += f" | 自动裁剪：第 {res['predicted_crop'][0]} 页 {res['predicted_crop'][1]} (parsed={res['crop_parsed']})"
+        if res["ocr_stats"] is not None:
+            st = res["ocr_stats"]
+            meta += f" | OCR 筛选：{st['kept_blocks']}/{st['raw_blocks']} 块 ({st['kept_chars']} 字符)"
         return res["answer"], meta
 
     demo = gr.Interface(
         fn=_on_submit,
         inputs=[
-            gr.File(label="上传文档（支持 PDF / PNG / JPG）", type="filepath"),
+            gr.File(label=f"上传文档（支持 PDF / PNG / JPG，最多拆前 {max_pages} 页 @ {DEFAULT_DPI} DPI）", type="filepath"),
             gr.Textbox(label="提问", placeholder="例如：这张发票的应付总金额是多少？"),
-            gr.Radio(choices=list(SUPPORTED_DEMO_ROUTES), value="full_page", label="推理路线"),
+            gr.Radio(choices=list(SUPPORTED_DEMO_ROUTES), value="full_page", label="推理路线（8GB 显存已内置尺寸与 OCR 预算）"),
         ],
         outputs=[
             gr.Textbox(label="模型回答", lines=6),
-            gr.Textbox(label="运行元信息（耗时 / 自动裁剪框）"),
+            gr.Textbox(label="运行元信息（页数 / 预算上限 / 耗时 / 自动裁剪框或 OCR 筛选）"),
         ],
-        title="Start-MLLM 旗舰文档问答 Demo（PDF 拆页 + 路线对比）",
-        description="支持 PDF 自动拆页或单图上传，并在 full_page 与两阶段 auto_crop 之间即时切换对比。",
+        title="Start-MLLM 旗舰文档问答 Demo（8GB 单卡 PDF 拆页 + 三路线对比）",
+        description=(
+            f"输入限制：PDF 最多解析前 {max_pages} 页（{DEFAULT_DPI} DPI），"
+            f"8GB 显存模式下图像最长边上限 {max_image_side}px、`real_ocr` 筛选上限 {max_ocr_chars} 字符。"
+        ),
     )
     demo.launch()
     return 0
@@ -175,9 +208,19 @@ def main() -> int:
     parser.add_argument("--model", default=os.getenv("MODEL_ID", "Qwen/Qwen3-VL-4B-Instruct"))
     parser.add_argument("--base-url", default=None)
     parser.add_argument("--api-key", default=None)
-    parser.add_argument("--max-pages", type=int, default=4)
+    parser.add_argument("--max-pages", type=int, default=DEFAULT_MAX_PAGES)
+    parser.add_argument("--max-image-side", type=int, default=DEFAULT_MAX_IMAGE_SIDE)
+    parser.add_argument("--max-ocr-chars", type=int, default=DEFAULT_MAX_OCR_CHARS)
     args = parser.parse_args()
-    return launch_gradio(args.backend, args.model, args.base_url, args.api_key, args.max_pages)
+    return launch_gradio(
+        args.backend,
+        args.model,
+        args.base_url,
+        args.api_key,
+        args.max_pages,
+        args.max_image_side,
+        args.max_ocr_chars,
+    )
 
 
 if __name__ == "__main__":

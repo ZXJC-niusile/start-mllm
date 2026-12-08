@@ -73,7 +73,7 @@ class MiniLLaVAForConditionalGeneration(PreTrainedModel):
         return self.core(images, input_ids, labels)
 
 
-def export_and_verify(ckpt_dir: Path | None, export_dir: Path) -> float:
+def export_and_verify(ckpt_dir: Path | None, export_dir: Path, *, cifar10_dir: str = "") -> tuple[float, list[int]]:
     torch.manual_seed(42)
     if ckpt_dir is not None and (ckpt_dir / "config.json").is_file():
         raw_model = MiniLLaVA.from_pretrained(ckpt_dir, map_location="cpu").eval()
@@ -88,8 +88,14 @@ def export_and_verify(ckpt_dir: Path | None, export_dir: Path) -> float:
     hf_model.save_pretrained(export_dir)
 
     reloaded = MiniLLaVAForConditionalGeneration.from_pretrained(export_dir).eval()
-    _, test_ds = make_synthetic_shape_dataset(n_train=16, n_test=8)
-    imgs, cls_ids = test_ds.tensors[0][:4], test_ds.tensors[1][:4]
+    if cifar10_dir:
+        from mini_llava import load_cifar10_vqa_tensors
+
+        _, _, te_imgs, te_cls = load_cifar10_vqa_tensors(cifar10_dir, max_train=8, max_test=8, device=torch.device("cpu"))
+        imgs, cls_ids = te_imgs[:4], te_cls[:4]
+    else:
+        _, test_ds = make_synthetic_shape_dataset(n_train=16, n_test=8)
+        imgs, cls_ids = test_ds.tensors[0][:4], test_ds.tensors[1][:4]
     ids, lbls = build_vqa_batch(imgs, cls_ids, image_token_id=raw_model.image_token_id)
 
     with torch.no_grad():
@@ -97,17 +103,22 @@ def export_and_verify(ckpt_dir: Path | None, export_dir: Path) -> float:
         logits_hf, _ = reloaded(imgs, ids, lbls)
     max_diff = float((logits_raw - logits_hf).abs().max().item())
     assert max_diff < 1e-6, f"HF 导出前后 logits 不一致: {max_diff}"
-    return max_diff
+    pred_pos = 1 + raw_model.vision_encoder.num_patches
+    preds_raw = logits_raw[:, pred_pos, :].argmax(dim=-1).tolist()
+    preds_hf = logits_hf[:, pred_pos, :].argmax(dim=-1).tolist()
+    assert preds_raw == preds_hf, f"HF 导出前后预测 token 不一致: {preds_raw} vs {preds_hf}"
+    return max_diff, preds_hf
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ckpt", type=Path, default=None, help="可选：MiniLLaVA 已保存目录")
+    parser.add_argument("--cifar10-dir", type=str, default="", help="可选：使用真实 CIFAR-10 留出样本核对导出一致性")
     parser.add_argument("--export-dir", type=Path, default=Path("output/minillava_hf_export"))
     args = parser.parse_args()
 
-    max_diff = export_and_verify(args.ckpt, args.export_dir)
-    print(f"[HF Export] Saved standard PreTrainedModel to {args.export_dir} (max_diff={max_diff:.2e})")
+    max_diff, preds = export_and_verify(args.ckpt, args.export_dir, cifar10_dir=args.cifar10_dir)
+    print(f"[HF Export] Saved standard PreTrainedModel to {args.export_dir} (max_diff={max_diff:.2e}, fixed_preds={preds})")
     return 0
 
 
