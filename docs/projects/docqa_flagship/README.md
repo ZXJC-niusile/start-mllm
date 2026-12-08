@@ -104,8 +104,8 @@ python docs/projects/docqa_flagship/run_docqa_benchmark.py --compare \
 | `ocr_assist`（模拟 OCR 上界） | **100.0%** (16/16) | 0 | 3/3 | 3/3 | 3/3 | 3/3 | **4/4** | `3086.1` | `49906.8` | `8245.0 MiB` |
 
 > **8GB 显存预算改造前后对照（[results_real_ocr.jsonl](./results/rtx4060_qwen3_vl_2b_v1.1/results_real_ocr.jsonl) vs [results_real_ocr_budgeted.jsonl](./results/rtx4060_qwen3_vl_2b_v1.1/results_real_ocr_budgeted.jsonl)）**：
-> - 引入问题关键词筛选（`--max-ocr-chars 900`）+ 图像最长边上限（`--max-image-side 1280`）+ 逐题 `empty_cache()` 后，**2 例 CUDA OOM（`docqa-013` / `docqa-014`）彻底清零**，峰值显存从 **`12067.1 MiB` 骤降至 `5056.0 MiB`（-58.1%）**，P95 延迟从 `94.8s` 降至 `36.0s`（-62.0%）。
-> - 逐题复核筛选日志确认：**筛选未丢掉任何关键文本**（`docqa-013` 从 221 块精简到 28 块并答对 `CHK-7391`；`docqa-007`/`009` 均保留全部 OCR 块，错答根因是 RapidOCR 对噪点扫描图的字符误识 `70.00→00' 02`、`OK-318→0K-318`）。
+> - 引入问题关键词筛选（`--max-ocr-chars 900`，**逐页**字符预算）+ 图像最长边上限（`--max-image-side 1280`）+ 逐题 `empty_cache()` 后，**2 例 CUDA OOM（`docqa-013` / `docqa-014`）彻底清零**，峰值显存从 **`12067.1 MiB` 骤降至 `5056.0 MiB`（-58.1%）**，P95 延迟从 `94.8s` 降至 `36.0s`（-62.0%）。
+> - 筛选统计口径说明：归档 JSONL 的 `ocr_stats` 记录了每题筛选前后的块数与字符数（可确认 `docqa-013` 从 221 块筛至 28 块后正确答出 `CHK-7391`，且 `docqa-007`/`009` 保留了全部 OCR 块，错答源自 RapidOCR 对噪点扫描图本身的字符误识）；由于未把筛选后的整段 OCR 原文落盘，若需逐字审计每一题的筛选保留率，可单独打印 `filter_ocr_blocks_for_question` 输出核对。
 
 ### 启动端到端 PDF 拆页与路线对比 Web Demo（已实测单页 & 多页 PDF）
 

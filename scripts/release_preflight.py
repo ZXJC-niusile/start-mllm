@@ -84,6 +84,7 @@ def main() -> int:
                         "--route",
                         route,
                         "--dry-run",
+                        "--fail-on-error",
                         "--output",
                         f"output/preflight_docqa_{route}.jsonl",
                     ],

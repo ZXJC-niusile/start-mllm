@@ -120,6 +120,31 @@ class DocQAFlagshipTests(unittest.TestCase):
             self.assertLess(st["kept_blocks"], st["raw_blocks"])
             self.assertTrue(any("CHK-7391" in b["text"] for b in kept))
 
+    def test_dry_run_fails_with_nonzero_exit_on_missing_image(self):
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            jsonl_path = ds_mod.build_dataset(tmp_dir)
+            (tmp_dir / "images" / "notice_p1.png").unlink()
+            out_jsonl = tmp_dir / "res_missing.jsonl"
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(_PROJ / "run_docqa_benchmark.py"),
+                    "--dataset",
+                    str(jsonl_path),
+                    "--route",
+                    "full_page",
+                    "--dry-run",
+                    "--output",
+                    str(out_jsonl),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(proc.returncode, 0, "Missing image in dry-run must return non-zero exit code")
+
 
 if __name__ == "__main__":
     unittest.main()
