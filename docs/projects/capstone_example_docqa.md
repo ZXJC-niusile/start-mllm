@@ -35,14 +35,16 @@ python docs/projects/docqa_flagship/run_docqa_benchmark.py --compare \
 
 原始输出文件：
 - [results_full_page.jsonl](./docqa_flagship/results/rtx4060_qwen3_vl_2b_v1.1/results_full_page.jsonl)
+- [results_auto_crop.jsonl](./docqa_flagship/results/rtx4060_qwen3_vl_2b_v1.1/results_auto_crop.jsonl)
 - [results_ocr_assist.jsonl](./docqa_flagship/results/rtx4060_qwen3_vl_2b_v1.1/results_ocr_assist.jsonl)
 - [results_crop_zoom.jsonl](./docqa_flagship/results/rtx4060_qwen3_vl_2b_v1.1/results_crop_zoom.jsonl)
 
 | 路线 | 总准确率 | `plain_text` | `dense_table` | `scanned_doc` | `cross_page` | `fine_print_hard` | P50 (ms) | P95 (ms) | 峰值显存 |
 | --- | --- | --- | --- | --- | --- | --- | ---: | ---: | ---: |
 | `full_page`（整页图像） | 87.5% (14/16) | 3/3 | 3/3 | 3/3 | 3/3 | 2/4 | 8521.9 | 34939.5 | 7541.7 MiB |
-| `ocr_assist`（模拟 OCR 上界） | 100.0% (16/16) | 3/3 | 3/3 | 3/3 | 3/3 | 4/4 | 3086.1 | 49906.8 | 8245.0 MiB |
+| `auto_crop`（模型自主定位裁剪） | 93.8% (15/16) | 3/3 | 3/3 | 3/3 | 3/3 | 3/4 | 12521.7 | 85154.8 | 7885.0 MiB |
 | `crop_zoom`（标注框裁剪上界） | 93.8% (15/16) | 3/3 | 3/3 | 3/3 | 3/3 | 3/4 | 7409.4 | 25125.8 | 7652.8 MiB |
+| `ocr_assist`（模拟 OCR 上界） | 100.0% (16/16) | 3/3 | 3/3 | 3/3 | 3/3 | 4/4 | 3086.1 | 49906.8 | 8245.0 MiB |
 
 ## 5. 典型失败案例分析（不少于 3 条）
 

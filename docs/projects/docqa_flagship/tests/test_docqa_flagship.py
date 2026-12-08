@@ -12,6 +12,7 @@ _PROJ = Path(__file__).resolve().parents[1]
 if str(_PROJ) not in sys.path:
     sys.path.insert(0, str(_PROJ))
 
+import app_docqa_demo as demo_mod
 import benchmark_vllm_load as load_mod
 import build_docqa_dataset as ds_mod
 import run_docqa_benchmark as bench_mod
@@ -79,6 +80,38 @@ class DocQAFlagshipTests(unittest.TestCase):
             self.assertEqual(summary["ok"], 6)
             self.assertEqual(summary["errors"], 0)
             self.assertTrue(out_log.is_file())
+
+    def test_auto_crop_parser_and_demo_pipeline(self):
+        # 兼容 0..1 与 0..1000 归一化坐标
+        page, bbox, ok = bench_mod.parse_predicted_crop('{"page": 2, "bbox": [100, 200, 500, 600]}', num_pages=2)
+        self.assertTrue(ok)
+        self.assertEqual(page, 2)
+        self.assertEqual(bbox, [0.1, 0.2, 0.5, 0.6])
+
+        # 解析失败时安全回退整页
+        page_fb, bbox_fb, ok_fb = bench_mod.parse_predicted_crop("无法定位", num_pages=1)
+        self.assertFalse(ok_fb)
+        self.assertEqual(page_fb, 1)
+        self.assertEqual(bbox_fb, [0.0, 0.0, 1.0, 1.0])
+
+        # 端到端 Demo auto_crop 两阶段回调（纯标准库，无需 Gradio/PyMuPDF）
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            ds_mod.build_dataset(tmp_dir)
+            img = tmp_dir / "images" / "notice_p1.png"
+            pages = demo_mod.prepare_document_pages(img, tmp_dir)
+            calls = []
+
+            def fake_invoke(msgs, _rec):
+                calls.append(msgs)
+                if len(calls) == 1:
+                    return '{"page": 1, "bbox": [0.02, 0.18, 0.65, 0.30]}'
+                return "REL-2026-04"
+
+            res = demo_mod.answer_document_question(pages, "发布编号是什么？", "auto_crop", fake_invoke)
+            self.assertEqual(len(calls), 2)
+            self.assertTrue(res["crop_parsed"])
+            self.assertEqual(res["answer"], "REL-2026-04")
 
 
 if __name__ == "__main__":

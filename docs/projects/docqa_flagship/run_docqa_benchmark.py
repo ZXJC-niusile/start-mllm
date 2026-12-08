@@ -31,7 +31,7 @@ if str(_DOCS) not in sys.path:
 
 from learner_io import to_data_url
 
-ROUTES = ("full_page", "ocr_assist", "crop_zoom")
+ROUTES = ("full_page", "ocr_assist", "crop_zoom", "auto_crop")
 
 
 def crop_png_normalized(image_path: Path, bbox: list[float]) -> str:
@@ -86,7 +86,59 @@ def crop_png_normalized(image_path: Path, bbox: list[float]) -> str:
     return "data:image/png;base64," + base64.b64encode(png_bytes).decode("ascii")
 
 
-def build_messages_for_route(record: dict, dataset_dir: Path, route: str) -> list[dict]:
+def build_auto_crop_locate_messages(record: dict, dataset_dir: Path) -> list[dict]:
+    """auto_crop 第 1 阶段：请模型自主定位回答问题所需的页码与归一化裁剪框 [x1, y1, x2, y2]。"""
+    content: list[dict] = []
+    for idx, rel_page in enumerate(record["pages"], start=1):
+        img_path = dataset_dir / rel_page
+        content.append({"type": "text", "text": f"第 {idx} 页图像："})
+        content.append({"type": "image_url", "image_url": {"url": to_data_url(img_path)}})
+    content.append({
+        "type": "text",
+        "text": (
+            f"为了精确回答问题「{record['question']}」，请定位最关键的证据区域，"
+            "仅输出 JSON：{\"page\": 页码整数(从1开始), \"bbox\": [x1, y1, x2, y2]}，"
+            "其中坐标为 0 到 1 之间的归一化比例。"
+        ),
+    })
+    return [
+        {"role": "system", "content": "你是一个文档版面定位助手。请仅输出合法 JSON，不要输出多余解释。"},
+        {"role": "user", "content": content},
+    ]
+
+
+def parse_predicted_crop(raw_text: str, num_pages: int) -> tuple[int, list[float], bool]:
+    """解析模型输出的页码与归一化裁剪框；解析失败时回退到整页底部区域并标记 parsed=False。"""
+    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", (raw_text or "").strip())
+    m = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
+    if m:
+        try:
+            obj = json.loads(m.group(0))
+            page = int(obj.get("page", 1))
+            page = max(1, min(num_pages, page))
+            bbox = obj.get("bbox")
+            if isinstance(bbox, list) and len(bbox) == 4:
+                coords = [float(v) for v in bbox]
+                # 兼容模型输出 0~1000 归一化坐标（如 Qwen-VL 常用 0..1000 坐标网格）
+                if max(coords) > 1.5:
+                    coords = [v / 1000.0 for v in coords]
+                x1 = max(0.0, min(0.95, coords[0]))
+                y1 = max(0.0, min(0.95, coords[1]))
+                x2 = max(x1 + 0.05, min(1.0, coords[2]))
+                y2 = max(y1 + 0.05, min(1.0, coords[3]))
+                return page, [round(x1, 4), round(y1, 4), round(x2, 4), round(y2, 4)], True
+        except (ValueError, TypeError, json.JSONDecodeError):
+            pass
+    return 1, [0.0, 0.0, 1.0, 1.0], False
+
+
+def build_messages_for_route(
+    record: dict,
+    dataset_dir: Path,
+    route: str,
+    *,
+    override_crop: tuple[int, list[float]] | None = None,
+) -> list[dict]:
     """根据所选路线构造统一 OpenAI 兼容多模态 messages。"""
     if route not in ROUTES:
         raise ValueError(f"Unsupported route: {route}")
@@ -104,10 +156,15 @@ def build_messages_for_route(record: dict, dataset_dir: Path, route: str) -> lis
                 "text": f"第 {idx} 页 OCR 参考（可能含少量识别误差，请以原图为准）：\n" + "\n".join(ocr_lines),
             })
 
-    if route == "crop_zoom":
-        ev_idx = max(1, min(len(record["pages"]), int(record.get("evidence_page", 1))))
+    if route in ("crop_zoom", "auto_crop"):
+        if override_crop is not None:
+            ev_idx, crop_bbox = override_crop
+        else:
+            ev_idx = max(1, min(len(record["pages"]), int(record.get("evidence_page", 1))))
+            crop_bbox = record["crop_bbox"]
+        ev_idx = max(1, min(len(record["pages"]), int(ev_idx)))
         ev_path = dataset_dir / record["pages"][ev_idx - 1]
-        crop_url = crop_png_normalized(ev_path, record["crop_bbox"])
+        crop_url = crop_png_normalized(ev_path, crop_bbox)
         content.append({"type": "text", "text": f"第 {ev_idx} 页关键证据区域局部放大图："})
         content.append({"type": "image_url", "image_url": {"url": crop_url}})
 
@@ -325,25 +382,35 @@ def run_benchmark(
                 api_key=api_key or os.getenv("OPENAI_API_KEY", "EMPTY"),
             )
 
+    def _invoke(msgs: list[dict], rec: dict) -> str:
+        if call_fn is not None:
+            return call_fn(msgs, rec)
+        resp = client.chat.completions.create(
+            model=model_id,
+            messages=msgs,
+            temperature=0.0,
+            max_tokens=256,
+        )
+        return (resp.choices[0].message.content or "").strip()
+
     rows: list[dict] = []
     for rec in records:
         t0 = time.perf_counter()
         try:
-            messages = build_messages_for_route(rec, dataset_dir, route)
+            predicted_crop = None
+            crop_parsed = None
+            if route == "auto_crop" and not dry_run:
+                loc_msgs = build_auto_crop_locate_messages(rec, dataset_dir)
+                loc_raw = _invoke(loc_msgs, rec)
+                pred_page, pred_bbox, crop_parsed = parse_predicted_crop(loc_raw, len(rec["pages"]))
+                predicted_crop = (pred_page, pred_bbox)
+            messages = build_messages_for_route(rec, dataset_dir, route, override_crop=predicted_crop)
             if dry_run:
                 pred = rec["reference"]
-            elif call_fn is not None:
-                pred = call_fn(messages, rec)
             else:
-                resp = client.chat.completions.create(
-                    model=model_id,
-                    messages=messages,
-                    temperature=0.0,
-                    max_tokens=256,
-                )
-                pred = (resp.choices[0].message.content or "").strip()
+                pred = _invoke(messages, rec)
             elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-            rows.append({
+            row = {
                 "id": rec["id"],
                 "route": route,
                 "category": rec["category"],
@@ -354,7 +421,12 @@ def run_benchmark(
                 "status": "ok",
                 "elapsed_ms": elapsed_ms,
                 "error": None,
-            })
+            }
+            if predicted_crop is not None:
+                row["predicted_page"] = predicted_crop[0]
+                row["predicted_bbox"] = predicted_crop[1]
+                row["crop_parsed"] = crop_parsed
+            rows.append(row)
         except Exception as exc:
             elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
             rows.append({

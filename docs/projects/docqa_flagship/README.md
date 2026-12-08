@@ -87,23 +87,34 @@ python docs/projects/docqa_flagship/run_docqa_benchmark.py --compare \
 #### 1）8GB 单卡实测基线（`Qwen/Qwen3-VL-2B-Instruct`，`Transformers` BF16，`do_sample=False`，2026-12-08）
 
 - **实测环境**：`NVIDIA GeForce RTX 4060 Laptop GPU (8 GB)` · Driver `560.94` · CUDA `12.6` · Python `3.10.20` · `torch 2.6.0+cu124` · `transformers 4.57.6`
-- **评测集与原始结果**：`DocQA-Flagship v1.1.0`（16 题 × 3 条路线 = 48 次确定性推理，错误数均为 0）；逐题原始 JSONL 已归档在仓库中供公开复核：[results_full_page.jsonl](./results/rtx4060_qwen3_vl_2b_v1.1/results_full_page.jsonl) · [results_ocr_assist.jsonl](./results/rtx4060_qwen3_vl_2b_v1.1/results_ocr_assist.jsonl) · [results_crop_zoom.jsonl](./results/rtx4060_qwen3_vl_2b_v1.1/results_crop_zoom.jsonl)
+- **评测集与原始结果**：`DocQA-Flagship v1.1.0`（16 题 × 4 条路线 = 64 次确定性推理，错误数均为 0）；逐题原始 JSONL 已归档在仓库中供公开复核：[results_full_page.jsonl](./results/rtx4060_qwen3_vl_2b_v1.1/results_full_page.jsonl) · [results_auto_crop.jsonl](./results/rtx4060_qwen3_vl_2b_v1.1/results_auto_crop.jsonl) · [results_ocr_assist.jsonl](./results/rtx4060_qwen3_vl_2b_v1.1/results_ocr_assist.jsonl) · [results_crop_zoom.jsonl](./results/rtx4060_qwen3_vl_2b_v1.1/results_crop_zoom.jsonl)
 - **实验边界说明**：
-  1. `ocr_assist` 读取题目预提取的 `ocr_blocks`，衡量的是**无 OCR 引擎漏识时的文本注入上界**；接入真实 OCR 引擎后的端到端增益需单独核算 OCR 误识率与耗时。
-  2. `crop_zoom` 使用标注的 `evidence_page` 与 `crop_bbox`，衡量的是**准确定位后的高分裁剪上界**；模型自主定位裁剪框的闭环见[第八章 `agent_workflow_v2.py`](../../chapter8/第八章%20从单模态%20Agent%20到多模态%20Agent.md)。
-  3. 每条路线共 `16` 题，按向上取整分位数公式，`P95` 等价于该组 16 题中的最大单题耗时（受 1800×2400 高分图主导）。
+  1. `auto_crop` 为**真正的两阶段模型自主定位裁剪**（先由模型输出 `{"page", "bbox"}` 再原生分辨率裁剪后二阶段作答，不使用任何人工标注框）。
+  2. `ocr_assist` 读取题目预提取的 `ocr_blocks`，衡量的是**无 OCR 引擎漏识时的文本注入上界**；接入真实 OCR 引擎后的端到端增益需单独核算 OCR 误识率与耗时。
+  3. `crop_zoom` 使用标注的 `evidence_page` 与 `crop_bbox`，衡量的是**准确定位后的高分裁剪上界**；模型自主定位裁剪框的闭环另见[第八章 `agent_workflow_v2.py`](../../chapter8/第八章%20从单模态%20Agent%20到多模态%20Agent.md)。
+  4. 每条路线共 `16` 题，按向上取整分位数公式，`P95` 等价于该组 16 题中的最大单题耗时（受 1800×2400 高分图主导）。
 
 | 路线 | 总准确率 | `plain_text` | `dense_table` | `scanned_doc` | `cross_page` | `fine_print_hard` | P50 (ms) | P95 (ms) | 峰值显存 (CUDA allocated) |
 | --- | --- | --- | --- | --- | --- | --- | ---: | ---: | ---: |
 | `full_page`（整页图像） | **87.5%** (14/16) | 3/3 | 3/3 | 3/3 | 3/3 | **2/4** | `8521.9` | `34939.5` | `7541.7 MiB` |
-| `ocr_assist`（模拟 OCR 上界） | **100.0%** (16/16) | 3/3 | 3/3 | 3/3 | 3/3 | **4/4** | `3086.1` | `49906.8` | `8245.0 MiB` |
+| `auto_crop`（模型自主定位裁剪） | **93.8%** (15/16) | 3/3 | 3/3 | 3/3 | 3/3 | **3/4** | `12521.7` | `85154.8` | `7885.0 MiB` |
 | `crop_zoom`（标注框裁剪上界） | **93.8%** (15/16) | 3/3 | 3/3 | 3/3 | 3/3 | **3/4** | `7409.4` | `25125.8` | `7652.8 MiB` |
+| `ocr_assist`（模拟 OCR 上界） | **100.0%** (16/16) | 3/3 | 3/3 | 3/3 | 3/3 | **4/4** | `3086.1` | `49906.8` | `8245.0 MiB` |
 
 > **实测结论与典型错题复盘**：
-> - **普通清晰页（前 12 题）**：三条路线均达到 `12/12`，无需盲目叠 OCR 或裁剪。
+> - **普通清晰页（前 12 题）**：四条路线均达到 `12/12`，无需盲目叠 OCR 或裁剪。
 > - **高分微缩字难例（`fine_print_hard`，4 题）**：`full_page` 跌至 **2/4**，在 `docqa-014` 把 `AUD-9482-X7` 误读为 `AUD-9482-K7`、在 `docqa-016` 把 `SLA-6193-K2` 误读为 `SLA-5193-K2`（典型的 7px 灰字单字符混淆）。
-> - **`crop_zoom` 收益与风险**：成功把 `docqa-014` 纠回 `AUD-9482-X7`（总准确率 `87.5% → 93.8%`），峰值显存仍留在 8GB 物理显存内（`7652.8 MiB`），且 P95 延迟从 `34.9s` 降至 `25.1s`；但在 `docqa-016` 上因只给局部脚注图，模型把 `FOOTNOTE A2` 误答成了 `A2`。
+> - **`auto_crop` vs `crop_zoom` 对比**：不借助任何人工标注框，两阶段 `auto_crop` 即可将准确率从 `87.5%` 追平到标注上界 **`93.8%`**（`fine_print_hard 3/4`），但代价是两次高分前向导致 P50 从 `8.5s` 升至 `12.5s`（+47%）、P95 升至 `85.2s`。
 > - **`ocr_assist` 收益与显存代价**：在无 OCR 误差的上界条件下拿到 `16/16`，但长上下文 + 高分图使峰值显存冲到 `8245.0 MiB`（在 8GB 卡上轻微溢出到共享显存），导致 `P95` 飙升至 `49.9s`。完整参考交付报告见 [毕业项目参考样例：RTX 4060 文档问答三路线评测](../capstone_example_docqa.md)。
+
+### 启动端到端 PDF 拆页与路线对比 Web Demo
+
+支持直接上传 PDF（需 `pymupdf`）或文档图片，在界面上实时对比 `full_page` 与两阶段 `auto_crop`：
+
+```bash
+pip install gradio pymupdf
+python docs/projects/docqa_flagship/app_docqa_demo.py --backend transformers --model Qwen/Qwen3-VL-2B-Instruct
+```
 
 #### 2）24GB 单卡 `Qwen/Qwen3-VL-4B-Instruct`（`vLLM` 路线，🚧 待 24GB Linux 单卡实跑回填）
 
