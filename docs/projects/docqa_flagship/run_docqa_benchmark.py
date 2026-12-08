@@ -118,21 +118,56 @@ def build_messages_for_route(record: dict, dataset_dir: Path, route: str) -> lis
     ]
 
 
+def _extract_final_segment(text: str) -> str:
+    """提取回答的最终结论片段，降低前文铺垫或否定项造成的误判。"""
+    markers = ("最终答案：", "最终答案:", "答案是：", "答案是:", "答案为：", "答案为:", "答案：", "答案:", "因此，", "因此", "所以，", "所以", "结论：", "结论:")
+    best_pos = -1
+    best_len = 0
+    for m in markers:
+        pos = text.rfind(m)
+        if pos > best_pos:
+            best_pos = pos
+            best_len = len(m)
+    if best_pos != -1:
+        tail = text[best_pos + best_len :].strip()
+        if tail:
+            return tail
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    return lines[-1] if lines else text.strip()
+
+
 def score_prediction(prediction: str, reference: str, match_mode: str) -> bool:
-    """按题型匹配规则判分（substring / numeric / json_fields）。"""
+    """按题型匹配规则判分（substring / numeric / json_fields），防否定句误判。"""
     pred = (prediction or "").strip()
     ref = (reference or "").strip()
     if not pred or not ref:
         return False
     if match_mode == "substring":
-        return ref.lower() in pred.lower()
+        final_seg = _extract_final_segment(pred)
+        escaped = re.escape(ref)
+        neg_pattern = re.compile(rf"(?:不是|并非|不为|非|不等于|not|!=)\s*[\"'`*（(]?\s*{escaped}", flags=re.IGNORECASE)
+        cleaned = neg_pattern.sub(" ", final_seg)
+        return ref.lower() in cleaned.lower()
     if match_mode == "numeric":
         try:
             ref_val = float(ref)
         except ValueError:
             return False
-        nums = re.findall(r"-?\d+(?:\.\d+)?", pred.replace(",", ""))
-        return any(math.isclose(float(n), ref_val, rel_tol=1e-4, abs_tol=1e-2) for n in nums)
+        neg_num_re = re.compile(r"(?:不是|并非|不为|不等于|not|!=)\s*-?\d+(?:,\d{3})*(?:\.\d+)?", flags=re.IGNORECASE)
+        final_seg = _extract_final_segment(pred)
+        cleaned = neg_num_re.sub(" ", final_seg)
+        nums = re.findall(r"-?\d+(?:\.\d+)?", cleaned.replace(",", ""))
+        if not nums:
+            # 若最后一句仅为无数字的解释性尾注，则回退到最后一行含数字的句子
+            for ln in reversed([x.strip() for x in pred.splitlines() if x.strip()]):
+                ln_nums = re.findall(r"-?\d+(?:\.\d+)?", neg_num_re.sub(" ", ln).replace(",", ""))
+                if ln_nums:
+                    nums = ln_nums
+                    break
+        if not nums:
+            return False
+        # 仅核对最终结论片段中的最后一个数值，避免“不是 42，答案是 999”被误判为对
+        return math.isclose(float(nums[-1]), ref_val, rel_tol=1e-4, abs_tol=1e-2)
     if match_mode == "json_fields":
         cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", pred)
         m = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)

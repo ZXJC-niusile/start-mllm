@@ -23,9 +23,9 @@ class DocQAFlagshipTests(unittest.TestCase):
             tmp_dir = Path(tmp)
             jsonl_path = ds_mod.build_dataset(tmp_dir)
             records = [json.loads(line) for line in jsonl_path.read_text(encoding="utf-8").splitlines() if line.strip()]
-            self.assertEqual(len(records), 12)
+            self.assertEqual(len(records), 16)
             cats = {r["category"] for r in records}
-            self.assertEqual(cats, {"plain_text", "dense_table", "scanned_doc", "cross_page"})
+            self.assertEqual(cats, {"plain_text", "dense_table", "scanned_doc", "cross_page", "fine_print_hard"})
             for r in records:
                 self.assertEqual(r["dataset_version"], ds_mod.DATASET_VERSION)
                 for p in r["pages"]:
@@ -35,7 +35,7 @@ class DocQAFlagshipTests(unittest.TestCase):
             for route in bench_mod.ROUTES:
                 out_jsonl = tmp_dir / f"res_{route}.jsonl"
                 summary = bench_mod.run_benchmark(jsonl_path, route, out_jsonl, dry_run=True)
-                self.assertEqual(summary["total"], 12)
+                self.assertEqual(summary["total"], 16)
                 self.assertEqual(summary["errors"], 0)
                 self.assertEqual(summary["accuracy"], 1.0)
                 summaries.append(summary)
@@ -45,11 +45,17 @@ class DocQAFlagshipTests(unittest.TestCase):
             self.assertIn("ocr_assist", md)
             self.assertIn("crop_zoom", md)
             self.assertIn("cross_page", md)
+            self.assertIn("fine_print_hard", md)
 
     def test_scoring_modes(self):
         self.assertTrue(bench_mod.score_prediction("编号为 REL-2026-04。", "REL-2026-04", "substring"))
+        self.assertFalse(bench_mod.score_prediction("不是 REL-2026-04，实际是 REL-2026-05。", "REL-2026-04", "substring"))
         self.assertTrue(bench_mod.score_prediction("总金额是 388.80 美元", "388.80", "numeric"))
         self.assertFalse(bench_mod.score_prediction("总金额是 360.00 美元", "388.80", "numeric"))
+        # 防止否定句或前文铺垫把错误答案判对，同时兼容末尾无数字解释句
+        self.assertFalse(bench_mod.score_prediction("不是 42，答案是 999", "42", "numeric"))
+        self.assertTrue(bench_mod.score_prediction("实付金额是 **70.00**。\n\n该数字在小票底部清晰标示。", "70.00", "numeric"))
+        self.assertTrue(bench_mod.score_prediction("155.5 + 114.5 = 270.0 K USD", "270.0", "numeric"))
         self.assertTrue(
             bench_mod.score_prediction(
                 '```json\n{"page": 2, "approver": "FIN-DIR-09"}\n```',

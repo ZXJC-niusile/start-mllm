@@ -6,9 +6,9 @@
 
 ---
 
-## 一、固定版本评测集（`DocQA-Flagship v1.0.0`）
+## 一、固定版本评测集（`DocQA-Flagship v1.1.0`）
 
-为确保可自由再分发且无版权纠纷，仓库提供纯标准库生成器 `build_docqa_dataset.py`（CC-BY-NC-SA 4.0），一键生成 **8 张确定性文档页 + 12 道标注题**（4 类 × 3 题）：
+为确保可自由再分发且无版权纠纷，仓库提供纯标准库生成器 `build_docqa_dataset.py`（CC-BY-NC-SA 4.0），一键生成 **10 张确定性文档页 + 16 道标注题**（4 类基础题 × 3 + 4 道高分极小字难例）：
 
 | 题型类别 | 题数 | 代表难点 | 匹配规则 |
 | --- | ---: | --- | --- |
@@ -16,6 +16,7 @@
 | `dense_table` | 3 | 多列对齐、区分小计/税额/总额、结构化 JSON 输出 | `numeric` / `json_fields` |
 | `scanned_doc` | 3 | 灰底噪点扫描件、底部小字授权码/质检章识别 | `numeric` / `substring` |
 | `cross_page` | 3 | 跨 2 页汇总计算、跨页数值差值、页码+字段联合定位 | `numeric` / `json_fields` |
+| `fine_print_hard` | 4 | `1800×2400` 高分密集账表/合同附录中的 `7px` 低对比度微缩编号与脚注 | `substring` / `numeric` |
 
 ### 第 1 步：生成固定评测集并跑离线冒烟（无需 GPU/API）
 
@@ -83,18 +84,26 @@ python docs/projects/docqa_flagship/run_docqa_benchmark.py --compare \
 
 ### 实测结果记录表
 
-#### 1）8GB 单卡实测基线（`Qwen/Qwen3-VL-2B-Instruct`，`Transformers` BF16，`do_sample=False`，2026-12-07）
+#### 1）8GB 单卡实测基线（`Qwen/Qwen3-VL-2B-Instruct`，`Transformers` BF16，`do_sample=False`，2026-12-08）
 
 - **实测环境**：`NVIDIA GeForce RTX 4060 Laptop GPU (8 GB)` · Driver `560.94` · CUDA `12.6` · Python `3.10.20` · `torch 2.6.0+cu124` · `transformers 4.57.6`
-- **评测集版本**：`DocQA-Flagship v1.0.0`（12 题 × 3 条路线 = 36 次确定性推理，错误数均为 0）
+- **评测集与原始结果**：`DocQA-Flagship v1.1.0`（16 题 × 3 条路线 = 48 次确定性推理，错误数均为 0）；逐题原始 JSONL 已归档在仓库中供公开复核：[results_full_page.jsonl](./results/rtx4060_qwen3_vl_2b_v1.1/results_full_page.jsonl) · [results_ocr_assist.jsonl](./results/rtx4060_qwen3_vl_2b_v1.1/results_ocr_assist.jsonl) · [results_crop_zoom.jsonl](./results/rtx4060_qwen3_vl_2b_v1.1/results_crop_zoom.jsonl)
+- **实验边界说明**：
+  1. `ocr_assist` 读取题目预提取的 `ocr_blocks`，衡量的是**无 OCR 引擎漏识时的文本注入上界**；接入真实 OCR 引擎后的端到端增益需单独核算 OCR 误识率与耗时。
+  2. `crop_zoom` 使用标注的 `evidence_page` 与 `crop_bbox`，衡量的是**准确定位后的高分裁剪上界**；模型自主定位裁剪框的闭环见[第八章 `agent_workflow_v2.py`](../../chapter8/第八章%20从单模态%20Agent%20到多模态%20Agent.md)。
+  3. 每条路线共 `16` 题，按向上取整分位数公式，`P95` 等价于该组 16 题中的最大单题耗时（受 1800×2400 高分图主导）。
 
-| 路线 | 总准确率 | `plain_text` | `dense_table` | `scanned_doc` | `cross_page` | P50 (ms) | P95 (ms) | 峰值显存 (CUDA allocated) |
-| --- | --- | --- | --- | --- | --- | ---: | ---: | ---: |
-| `full_page`（整页图像） | **100.0%** (12/12) | 3/3 | 3/3 | 3/3 | 3/3 | `2328.2` | `8118.6` | `4259.2 MiB` |
-| `ocr_assist`（OCR 文本辅助） | **100.0%** (12/12) | 3/3 | 3/3 | 3/3 | 3/3 | `2718.9` | `12094.7` | `4384.3 MiB` |
-| `crop_zoom`（按需裁剪放大） | **100.0%** (12/12) | 3/3 | 3/3 | 3/3 | 3/3 | `2435.2` | `8694.4` | `4296.2 MiB` |
+| 路线 | 总准确率 | `plain_text` | `dense_table` | `scanned_doc` | `cross_page` | `fine_print_hard` | P50 (ms) | P95 (ms) | 峰值显存 (CUDA allocated) |
+| --- | --- | --- | --- | --- | --- | --- | ---: | ---: | ---: |
+| `full_page`（整页图像） | **87.5%** (14/16) | 3/3 | 3/3 | 3/3 | 3/3 | **2/4** | `8521.9` | `34939.5` | `7541.7 MiB` |
+| `ocr_assist`（模拟 OCR 上界） | **100.0%** (16/16) | 3/3 | 3/3 | 3/3 | 3/3 | **4/4** | `3086.1` | `49906.8` | `8245.0 MiB` |
+| `crop_zoom`（标注框裁剪上界） | **93.8%** (15/16) | 3/3 | 3/3 | 3/3 | 3/3 | **3/4** | `7409.4` | `25125.8` | `7652.8 MiB` |
 
-> **实测结论**：在 `DocQA-Flagship v1.0.0` 清晰合成文档上，`Qwen3-VL-2B-Instruct` 直接喂整页（`full_page`）已能稳定拿到 100% 准确率；此时额外拼接 OCR 文本（`ocr_assist`）会使 P50 延迟上升 **+16.8%**、P95 上升 **+49.0%**（主因是输入上下文变长），而按需裁剪放大（`crop_zoom`）仅增加 **+4.6%** P50 延迟与 `37 MiB` 峰值显存。这说明**不要盲目给所有文档都叠 OCR 或多图裁剪**——当基座模型在整页上已能看清文字时，优先走 `full_page`；仅在低清扫描件、超密集小字表格或跨页漏检时再按需触发 `crop_zoom` / `ocr_assist`。
+> **实测结论与典型错题复盘**：
+> - **普通清晰页（前 12 题）**：三条路线均达到 `12/12`，无需盲目叠 OCR 或裁剪。
+> - **高分微缩字难例（`fine_print_hard`，4 题）**：`full_page` 跌至 **2/4**，在 `docqa-014` 把 `AUD-9482-X7` 误读为 `AUD-9482-K7`、在 `docqa-016` 把 `SLA-6193-K2` 误读为 `SLA-5193-K2`（典型的 7px 灰字单字符混淆）。
+> - **`crop_zoom` 收益与风险**：成功把 `docqa-014` 纠回 `AUD-9482-X7`（总准确率 `87.5% → 93.8%`），峰值显存仍留在 8GB 物理显存内（`7652.8 MiB`），且 P95 延迟从 `34.9s` 降至 `25.1s`；但在 `docqa-016` 上因只给局部脚注图，模型把 `FOOTNOTE A2` 误答成了 `A2`。
+> - **`ocr_assist` 收益与显存代价**：在无 OCR 误差的上界条件下拿到 `16/16`，但长上下文 + 高分图使峰值显存冲到 `8245.0 MiB`（在 8GB 卡上轻微溢出到共享显存），导致 `P95` 飙升至 `49.9s`。完整参考交付报告见 [毕业项目参考样例：RTX 4060 文档问答三路线评测](../capstone_example_docqa.md)。
 
 #### 2）24GB 单卡 `Qwen/Qwen3-VL-4B-Instruct`（`vLLM` 路线，🚧 待 24GB Linux 单卡实跑回填）
 

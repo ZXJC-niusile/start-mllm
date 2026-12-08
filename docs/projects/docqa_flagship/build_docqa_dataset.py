@@ -26,7 +26,7 @@ if str(_DOCS) not in sys.path:
 
 from sample_images import Canvas
 
-DATASET_VERSION = "1.0.0"
+DATASET_VERSION = "1.1.0"
 
 
 def _add_scan_speckles(canvas: Canvas, seed_step: int = 29) -> None:
@@ -200,11 +200,66 @@ def _make_pages(img_dir: Path) -> dict[str, list[dict]]:
         {"text": "APPROVER: FIN-DIR-09", "bbox": [28, 248, 340, 268]},
     ]
 
+    # 9. fine_print_hard: dense_ledger_hr_p1.png (1800x2400 高分密集账表 + 极小尾注)
+    c9 = Canvas(1800, 2400, (245, 244, 240))
+    _add_scan_speckles(c9, seed_step=47)
+    c9.rect(40, 40, 1720, 88, (32, 48, 72))
+    c9.text(64, 64, "ANNUAL CLUSTER AUDIT LEDGER - FY2026", scale=4, color=(255, 255, 255))
+    c9.rect(40, 156, 1720, 44, (226, 232, 242))
+    c9.text(64, 168, "NODE-ID      RACK    UTIL%    POWER-W    COST-USD    CHECK-CODE", scale=2, color=(25, 35, 50))
+    ledger_ocr = [{"text": "ANNUAL CLUSTER AUDIT LEDGER - FY2026", "bbox": [64, 64, 1400, 108]}]
+    for i in range(36):
+        y = 224 + i * 52
+        if i % 2 == 1:
+            c9.rect(40, y - 6, 1720, 44, (238, 240, 244))
+        util = 61 + (i * 7) % 35
+        power = 310 + i * 11
+        cost = 420.0 + i * 13.5
+        code = f"CHK-{2000 + i * 17:04d}"
+        if i == 23:
+            # 目标行：微缩字号 + 偏低对比度，整页下采样后极易糊掉
+            row_txt = "NODE-024     R-09     87.4      642      934.75      CHK-7391"
+            c9.text(64, y + 6, row_txt, scale=1, color=(105, 108, 115))
+            ledger_ocr.append({"text": row_txt, "bbox": [64, y + 6, 980, y + 20]})
+        else:
+            row_txt = f"NODE-{i + 1:03d}     R-{(i % 12) + 1:02d}     {util:02d}.0      {power:03d}      {cost:6.2f}      {code}"
+            c9.text(64, y + 4, row_txt, scale=2, color=(45, 50, 58))
+            if i in (0, 10, 22, 24, 35):
+                ledger_ocr.append({"text": row_txt, "bbox": [64, y + 4, 1420, y + 26]})
+    c9.rect(40, 2140, 1720, 3, (150, 155, 165))
+    # 极小淡灰页脚审计码（在 1800x2400 整页上仅 7px 高）
+    c9.text(68, 2210, "INTERNAL ARCHIVE HASH: AUD-9482-X7", scale=1, color=(118, 118, 118))
+    c9.text(68, 2260, "VERIFIED BY: SEC-OPS-14  PAGE 1 OF 1", scale=1, color=(122, 122, 122))
+    ledger_ocr.append({"text": "INTERNAL ARCHIVE HASH: AUD-9482-X7", "bbox": [68, 2210, 420, 2224]})
+    ledger_ocr.append({"text": "VERIFIED BY: SEC-OPS-14 PAGE 1 OF 1", "bbox": [68, 2260, 440, 2274]})
+    (img_dir / "dense_ledger_hr_p1.png").write_bytes(c9.png())
+    ocr_map["dense_ledger_hr_p1.png"] = ledger_ocr
+
+    # 10. fine_print_hard: micro_contract_hr_p1.png (1800x2400 合同细则 + 低对比度脚注)
+    c10 = Canvas(1800, 2400, (236, 234, 228))
+    _add_scan_speckles(c10, seed_step=37)
+    c10.rect(48, 48, 1704, 2304, (242, 240, 235))
+    c10.text(80, 84, "SERVICE LEVEL AGREEMENT - APPENDIX C", scale=4, color=(40, 45, 55))
+    contract_ocr = [{"text": "SERVICE LEVEL AGREEMENT - APPENDIX C", "bbox": [80, 84, 1460, 124]}]
+    for i in range(28):
+        y = 180 + i * 64
+        txt = f"CLAUSE {i + 1:02d}: UPTIME TARGET 99.{5 + (i % 4)} PERCENT WINDOW {10 + i} DAYS"
+        c10.text(80, y, txt, scale=2, color=(65, 68, 74))
+        if i in (0, 14, 27):
+            contract_ocr.append({"text": txt, "bbox": [80, y, 1380, y + 24]})
+    # 底部低对比度极小字补充条款（scale=1，像素高度 7px）
+    c10.text(84, 2060, "FOOTNOTE A1: LATE PENALTY RATE 1.75 PERCENT PER DAY MAX 15 PERCENT", scale=1, color=(124, 122, 118))
+    c10.text(84, 2140, "FOOTNOTE A2: ESCALATION TOKEN SLA-6193-K2 EFFECTIVE 2026-06-01", scale=1, color=(124, 122, 118))
+    contract_ocr.append({"text": "FOOTNOTE A1: LATE PENALTY RATE 1.75 PERCENT PER DAY MAX 15 PERCENT", "bbox": [84, 2060, 880, 2074]})
+    contract_ocr.append({"text": "FOOTNOTE A2: ESCALATION TOKEN SLA-6193-K2 EFFECTIVE 2026-06-01", "bbox": [84, 2140, 860, 2154]})
+    (img_dir / "micro_contract_hr_p1.png").write_bytes(c10.png())
+    ocr_map["micro_contract_hr_p1.png"] = contract_ocr
+
     return ocr_map
 
 
 def build_records(ocr_map: dict[str, list[dict]]) -> list[dict]:
-    """构造固定版本 v1.0.0 的 12 道文档评测题（4 类 × 3 题）。"""
+    """构造固定版本 v1.1.0 的 16 道文档评测题（4 类基础题 × 3 + 4 道高分极小字难例）。"""
     specs = [
         # plain_text (3)
         ("docqa-001", "plain_text", ["images/notice_p1.png"], 1, [0.02, 0.18, 0.65, 0.30],
@@ -236,6 +291,19 @@ def build_records(ocr_map: dict[str, list[dict]]) -> list[dict]:
         ("docqa-012", "cross_page", ["images/report_p1.png", "images/report_p2.png"], 2, [0.02, 0.54, 0.60, 0.68],
          "这份两页预算报告的审批人编号（APPROVER）位于哪一页，编号是什么？请输出 JSON：{\"page\": 2, \"approver\": \"...\"}。",
          '{"page": 2, "approver": "FIN-DIR-09"}', "json_fields", "解析 JSON 并精确核对 page=2 与 approver=FIN-DIR-09"),
+        # fine_print_hard (4): 高分整页上的极小低对比度字，用于拉开 full_page vs crop_zoom / ocr_assist 差异
+        ("docqa-013", "fine_print_hard", ["images/dense_ledger_hr_p1.png"], 1, [0.02, 0.58, 0.42, 0.62],
+         "在 1800x2400 审计账表中，NODE-024 这一行的校验码（CHECK-CODE）是什么？请直接给出精确编号。",
+         "CHK-7391", "substring", "微缩行须精确识别 CHK-7391"),
+        ("docqa-014", "fine_print_hard", ["images/dense_ledger_hr_p1.png"], 1, [0.02, 0.90, 0.30, 0.95],
+         "审计账表页脚的内部归档哈希（INTERNAL ARCHIVE HASH）是什么？请直接给出精确编号。",
+         "AUD-9482-X7", "substring", "7px 极小页脚须精确识别 AUD-9482-X7"),
+        ("docqa-015", "fine_print_hard", ["images/micro_contract_hr_p1.png"], 1, [0.03, 0.84, 0.45, 0.88],
+         "合同附录 C 底部 FOOTNOTE A1 规定的每日滞纳金费率（LATE PENALTY RATE）是多少个百分点？只回答数字。",
+         "1.75", "numeric", "低对比度 7px 脚注须精确提取 1.75"),
+        ("docqa-016", "fine_print_hard", ["images/micro_contract_hr_p1.png"], 1, [0.03, 0.88, 0.45, 0.92],
+         "合同附录 C 底部 FOOTNOTE A2 的升级令牌（ESCALATION TOKEN）是什么？请直接给出精确编号。",
+         "SLA-6193-K2", "substring", "低对比度 7px 脚注须精确识别 SLA-6193-K2"),
     ]
     records = []
     for qid, cat, pages, ev_page, bbox, question, ref, mode, rule in specs:
@@ -273,7 +341,7 @@ def main() -> int:
     parser.add_argument("--output-dir", type=Path, default=Path(__file__).resolve().parent)
     args = parser.parse_args()
     out = build_dataset(args.output_dir)
-    print(f"Generated DocQA flagship dataset v{DATASET_VERSION}: {out} (12 items, 8 PNG pages)")
+    print(f"Generated DocQA flagship dataset v{DATASET_VERSION}: {out} (16 items, 10 PNG pages)")
     return 0
 
 

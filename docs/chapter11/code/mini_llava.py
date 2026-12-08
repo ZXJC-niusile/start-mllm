@@ -277,9 +277,17 @@ if torch is not None:
         tr_imgs, tr_cls = train_ds.tensors[0].to(device), train_ds.tensors[1].to(device)
         te_imgs, te_cls = test_ds.tensors[0].to(device), test_ds.tensors[1].to(device)
 
+        resumed_state: dict | None = None
         if args.resume_from:
-            model = MiniLLaVA.from_pretrained(args.resume_from, map_location=device).to(device)
-            print(f"[MiniLLaVA] Resumed checkpoint from {args.resume_from}")
+            resume_dir = Path(args.resume_from)
+            model = MiniLLaVA.from_pretrained(resume_dir, map_location=device).to(device)
+            state_path = resume_dir / "training_state.pt"
+            if state_path.is_file():
+                resumed_state = torch.load(state_path, map_location=device, weights_only=True)
+            print(
+                f"[MiniLLaVA] Resumed checkpoint from {resume_dir} "
+                f"(optimizer_state={'loaded' if resumed_state is not None else 'fresh'})"
+            )
         else:
             model = MiniLLaVA(image_token_id=1, vocab_size=20, d_vis=64, d_lm=64).to(device)
 
@@ -288,6 +296,8 @@ if torch is not None:
         # Stage 1: 冻结 Vision + LLM，只训练 Connector
         model.set_training_stage(stage=1)
         opt1 = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=4e-3)
+        if resumed_state is not None and "opt1_state_dict" in resumed_state:
+            opt1.load_state_dict(resumed_state["opt1_state_dict"])
         tr_ids, tr_lbls = build_vqa_batch(tr_imgs, tr_cls)
         for epoch in range(1, args.stage1_epochs + 1):
             model.train()
@@ -304,6 +314,8 @@ if torch is not None:
         # Stage 2: 联合训练 Connector + LLM
         model.set_training_stage(stage=2)
         opt2 = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=3e-3)
+        if resumed_state is not None and "opt2_state_dict" in resumed_state:
+            opt2.load_state_dict(resumed_state["opt2_state_dict"])
         for epoch in range(1, args.stage2_epochs + 1):
             model.train()
             _, loss = model(tr_imgs, tr_ids, tr_lbls)
@@ -332,6 +344,15 @@ if torch is not None:
         print(f"Visual evidence check: normal loss={loss_normal.item():.4f} (acc={acc*100:.1f}%), swapped={loss_swapped.item():.4f}, zero={loss_zero.item():.4f}")
         if args.save_dir:
             saved = model.save_pretrained(args.save_dir)
+            torch.save(
+                {
+                    "stage1_epochs": args.stage1_epochs,
+                    "stage2_epochs": args.stage2_epochs,
+                    "opt1_state_dict": opt1.state_dict(),
+                    "opt2_state_dict": opt2.state_dict(),
+                },
+                saved / "training_state.pt",
+            )
             (saved / "train_metrics.jsonl").write_text(
                 "\n".join(json.dumps(m, ensure_ascii=False) for m in metrics_log) + "\n",
                 encoding="utf-8",
@@ -342,7 +363,7 @@ if torch is not None:
                 logits_reloaded, _ = reloaded(te_imgs[:4], te_ids[:4], te_lbls[:4])
             max_diff = float((logits_ref - logits_reloaded).abs().max().item())
             assert max_diff < 1e-6, f"导出重载前后 logits 偏差过大: {max_diff}"
-            print(f"[MiniLLaVA] Saved & verified reload consistency at {saved} (max_diff={max_diff:.2e})")
+            print(f"[MiniLLaVA] Saved & verified reload consistency at {saved} (max_diff={max_diff:.2e}, training_state.pt saved)")
         if args.stage2_epochs >= 10:
             assert acc >= 0.85
             assert loss_normal.item() < loss_swapped.item()

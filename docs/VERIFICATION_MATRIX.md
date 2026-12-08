@@ -23,11 +23,11 @@
 | **第八章 多模态 Agent** | ✅ | ✅ | 🚧 | 🚧 | — | v1/v2 与 `crop_image` 多轮单测（16 项）已验；真实 `tool_calls` 联调待补 |
 | **第九章 推理部署与 Serving** | ✅ | ✅ | — | 🚧 | — | `vLLM` 启动与压测脚本已就绪，待 Linux 24GB 单卡压测回填 |
 | **第十章 开源生态与项目路线** | ✅ | ✅ | — | — | — | 五大方向生态地图与三档实战选题 |
-| **第十一章 手写 ViT/CLIP/MiniLLaVA** | ✅ | ✅ | — | ✅ | — | RTX 4060 8GB 已跑通 MiniViT（8.5s）/ MiniCLIP（InfoNCE 20.0s, SigLIP 28.3s）/ MiniLLaVA 两阶段保存重载（16.8s, `max_diff=0`）与续训（8.3s） |
+| **第十一章 手写 ViT/CLIP/MiniLLaVA** | ✅ | ✅ | — | ✅ | — | RTX 4060 8GB 已跑通 MiniViT（8.5s）/ MiniCLIP（InfoNCE 20.0s, SigLIP 28.3s）/ MiniLLaVA 两阶段保存重载（`max_diff=0`）与完整优化器状态断点续训（`training_state.pt`） |
 | **第十二章 复现与多卡分布式** | ✅ | ✅ | — | — | 🚧 | 配置核查与分桶采样（4 项单测）已验；多卡 DeepSpeed/FSDP 实训待实跑 |
 | **Extra01～03（OCR/多图/长图）** | ✅ | ✅ | — | — | — | 策略拆解、Prompt 与切块代码已补齐 |
 | **Extra04（单卡 24GB 配方）** | ✅ | ✅ | — | 🚧 | — | `ms-swift` + `vLLM` 配方待单卡 24GB 实测 |
-| **[旗舰项目：文档问答三路线](./projects/docqa_flagship/README.md)** | ✅ | ✅ | 🚧 | ✅ | — | RTX 4060 8GB 已跑通 `Qwen3-VL-2B-Instruct` 三路线对照（12/12, 峰值显存 4.3 GiB）；24GB `vLLM` 压测待补 |
+| **[旗舰项目：文档问答三路线](./projects/docqa_flagship/README.md)** | ✅ | ✅ | 🚧 | ✅ | — | RTX 4060 8GB 已跑通 `DocQA-Flagship v1.1.0`（16 题）三路线对照（`87.5%` / `100.0%` / `93.8%`）并归档原始 JSONL；24GB `vLLM` 与真实 API 待补 |
 
 ---
 

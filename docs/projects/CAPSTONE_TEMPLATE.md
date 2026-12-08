@@ -9,7 +9,7 @@
 | 路线 | 硬件条件 | 必读章节 | 核心交付物 | 验收标准 |
 | --- | --- | --- | --- | --- |
 | **路线 1 · 无 GPU 应用与评测** | 仅 CPU + 兼容 API | 基础篇 00 + 第 5～8 章 + Extra01～03 | 20～50 条自建场景评测集 + 三路线/双模型对比报告 + Gradio Demo | 跑通 `run_docqa_benchmark.py` 或自建 JSONL 汇总，给出分题型准确率与 5 条失败归因 |
-| **路线 2 · 单卡 24GB 端到端服务** | 单卡 24GB NVIDIA GPU | 第 4～9 章 + Extra04 + [旗舰项目](./docqa_flagship/README.md) | `Qwen3-VL-4B` 文档问答服务（含 vLLM 压测报告，可选 LoRA 微调前后对比） | 完整复现 `DocQA-Flagship v1.0.0` 三路线对照表 + 并发 1/4/8 压测原始日志 |
+| **路线 2 · 单卡 8GB～24GB 端到端服务** | 单卡 8GB（2B）或 24GB（4B）NVIDIA GPU | 第 4～9 章 + Extra04 + [旗舰项目](./docqa_flagship/README.md) | 文档问答评测报告（含原始 JSONL 与失败复盘，24GB 可选 vLLM 压测与 LoRA 对比） | 完整复现 `DocQA-Flagship v1.1.0` 三路线对照表（参考样例见[RTX 4060 官方参考交付](./capstone_example_docqa.md)） |
 | **路线 3 · 模型实现与训练复现** | CPU（验证）或单/多卡 GPU | 基础篇 01～09 + 第 2～4、11～12 章 | `MiniLLaVA` 完整训练报告 + 可下载权重（`config.json` + `model.pt`）与重载推理脚本 | 提供训练 loss 曲线、原图/换图/遮图反事实对照与 `max_diff < 1e-6` 重载一致性验证 |
 
 ---
