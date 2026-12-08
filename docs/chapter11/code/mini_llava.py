@@ -340,6 +340,8 @@ if torch is not None:
         stage1_epochs: int,
         stage2_epochs: int,
         unfreeze_vision: bool,
+        acc_before: float,
+        loss_before: float,
         acc: float,
         loss_normal: float,
         loss_swapped: float,
@@ -367,11 +369,13 @@ datasets:
 {json.dumps(config, ensure_ascii=False, indent=2)}
 ```
 
-## 训练与留出集验收结果
+## 训练前后对照与留出集验收结果
 
 - **数据集**：`{dataset_name}`
 - **训练轮次**：Stage 1 = `{stage1_epochs}` epochs（仅 Connector），Stage 2 = `{stage2_epochs}` epochs（Connector + LLM{' + Vision' if unfreeze_vision else ''}）
-- **留出集准确率**：`{acc * 100:.2f}%`
+- **训练前（随机初始化）→ 训练后对照**：
+  - 留出集 Loss：`{loss_before:.4f}` → **`{loss_normal:.4f}`**
+  - 留出集准确率：`{acc_before * 100:.2f}%` → **`{acc * 100:.2f}%`**
 - **视觉证据反事实检验**：`normal loss={loss_normal:.4f}` / `swapped={loss_swapped:.4f}` / `zero={loss_zero:.4f}`
 - **权重重载一致性**：`max_diff={max_diff:.2e}`
 
@@ -439,6 +443,26 @@ model = MiniLLaVA.from_pretrained("{saved_dir.as_posix()}", map_location="cpu").
 
         metrics_log: list[dict] = []
         bs = max(1, min(args.batch_size, len(tr_imgs)))
+        pred_pos = 1 + model.vision_encoder.num_patches
+
+        def _eval_split(imgs_eval: torch.Tensor) -> tuple[float, float]:
+            model.eval()
+            tot_loss, correct, count = 0.0, 0, 0
+            with torch.no_grad():
+                for start in range(0, len(imgs_eval), bs):
+                    xb = imgs_eval[start : start + bs]
+                    yb = te_cls[start : start + bs]
+                    ids_b, lbls_b = build_vqa_batch(xb, yb)
+                    logits_b, loss_b = model(xb, ids_b, lbls_b)
+                    n_b = len(xb)
+                    tot_loss += float(loss_b.item()) * n_b
+                    preds_b = logits_b[:, pred_pos, :].argmax(dim=-1)
+                    correct += int((preds_b == (10 + yb)).sum().item())
+                    count += n_b
+            return tot_loss / max(1, count), correct / max(1, count)
+
+        loss_before, acc_before = _eval_split(te_imgs)
+        print(f"[MiniLLaVA Before Train] heldout loss={loss_before:.4f} acc={acc_before*100:.1f}%")
 
         def _run_epoch(opt, check_stage1_grad: bool = False) -> float:
             model.train()
@@ -482,25 +506,8 @@ model = MiniLLaVA.from_pretrained("{saved_dir.as_posix()}", map_location="cpu").
                 print(f"[MiniLLaVA Stage 2] epoch {epoch}/{args.stage2_epochs} loss={avg_loss:.4f}")
 
         # 阶段 3 视觉证据敏感度对照：原图 vs 换图 vs 遮图（分批评测避免大 batch 占显存）
-        model.eval()
-        pred_pos = 1 + model.vision_encoder.num_patches
         swapped_imgs = torch.roll(te_imgs, shifts=1, dims=0)
         zero_imgs = torch.zeros_like(te_imgs)
-
-        def _eval_split(imgs_eval: torch.Tensor) -> tuple[float, float]:
-            tot_loss, correct, count = 0.0, 0, 0
-            with torch.no_grad():
-                for start in range(0, len(imgs_eval), bs):
-                    xb = imgs_eval[start : start + bs]
-                    yb = te_cls[start : start + bs]
-                    ids_b, lbls_b = build_vqa_batch(xb, yb)
-                    logits_b, loss_b = model(xb, ids_b, lbls_b)
-                    n_b = len(xb)
-                    tot_loss += float(loss_b.item()) * n_b
-                    preds_b = logits_b[:, pred_pos, :].argmax(dim=-1)
-                    correct += int((preds_b == (10 + yb)).sum().item())
-                    count += n_b
-            return tot_loss / max(1, count), correct / max(1, count)
 
         loss_normal, acc = _eval_split(te_imgs)
         loss_swapped, _ = _eval_split(swapped_imgs)
@@ -536,6 +543,8 @@ model = MiniLLaVA.from_pretrained("{saved_dir.as_posix()}", map_location="cpu").
                 stage1_epochs=args.stage1_epochs,
                 stage2_epochs=args.stage2_epochs,
                 unfreeze_vision=args.unfreeze_vision_stage2,
+                acc_before=acc_before,
+                loss_before=loss_before,
                 acc=acc,
                 loss_normal=loss_normal,
                 loss_swapped=loss_swapped,

@@ -38,7 +38,9 @@ def _run_step(name: str, cmd: list[str]) -> dict:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--gpu-smoke", action="store_true", help="附加运行本地 GPU MiniLLaVA 保存重载冒烟")
+    parser.add_argument("--gpu-smoke", action="store_true", help="附加运行本地 GPU MiniLLaVA 保存重载与 HF 导出冒烟")
+    parser.add_argument("--docqa-smoke", action="store_true", help="附加运行 DocQA-Flagship 评测集生成与全路线离线 dry-run")
+    parser.add_argument("--api-smoke", action="store_true", help="附加运行真实 OpenAI 兼容 API 1 条图文调用冒烟（需配置 OPENAI_BASE_URL/API_KEY）")
     parser.add_argument("--report", type=Path, default=None, help="可选：保存 JSON 复测报告路径")
     args = parser.parse_args()
 
@@ -48,22 +50,37 @@ def main() -> int:
         ("offline_unit_tests", [py, "scripts/run_tests.py"]),
         ("git_whitespace_check", ["git", "diff", "--check"]),
     ]
-    if args.gpu_smoke:
-        steps.append(
-            (
-                "gpu_minillava_smoke",
-                [
-                    py,
-                    "docs/chapter11/code/mini_llava.py",
-                    "--stage1-epochs",
-                    "4",
-                    "--stage2-epochs",
-                    "10",
-                    "--save-dir",
-                    "output/preflight_minillava_ckpt",
-                ],
-            )
+    if args.docqa_smoke:
+        steps.extend(
+            [
+                ("docqa_dataset_build", [py, "docs/projects/docqa_flagship/build_docqa_dataset.py"]),
+                ("docqa_dry_run_full_page", [py, "docs/projects/docqa_flagship/run_docqa_benchmark.py", "--route", "full_page", "--dry-run", "--output", "output/preflight_docqa_dry.jsonl"]),
+            ]
         )
+    if args.gpu_smoke:
+        steps.extend(
+            [
+                (
+                    "gpu_minillava_smoke",
+                    [
+                        py,
+                        "docs/chapter11/code/mini_llava.py",
+                        "--stage1-epochs",
+                        "4",
+                        "--stage2-epochs",
+                        "10",
+                        "--save-dir",
+                        "output/preflight_minillava_ckpt",
+                    ],
+                ),
+                (
+                    "ch12_ddp_single_rank_smoke",
+                    [py, "docs/chapter12/code/ddp_minillava_train.py", "--epochs", "4", "--save-dir", "output/preflight_ch12_ckpt"],
+                ),
+            ]
+        )
+    if args.api_smoke:
+        steps.append(("real_api_smoke", [py, "docs/chapter5/code/openai_compatible_client.py"]))
 
     results = [_run_step(name, cmd) for name, cmd in steps]
     failed = [r for r in results if r["status"] != "pass"]

@@ -23,11 +23,11 @@
 | **第八章 多模态 Agent** | ✅ | ✅ | 🚧 | 🚧 | — | v1/v2 与 `crop_image` 多轮单测（16 项）已验；真实 `tool_calls` 联调待补 |
 | **第九章 推理部署与 Serving** | ✅ | ✅ | — | 🚧 | — | `vLLM` 启动与压测脚本已就绪，待 Linux 24GB 单卡压测回填 |
 | **第十章 开源生态与项目路线** | ✅ | ✅ | — | — | — | 五大方向生态地图与三档实战选题 |
-| **第十一章 手写 ViT/CLIP/MiniLLaVA** | ✅ | ✅ | — | ✅ | — | RTX 4060 8GB 已跑通合成集 + **真实 CIFAR-10 自然图像**（5000 训练 / 1000 留出，`124.1s`，`acc=27.7%`，反事实检验通过、`max_diff=0`、自动导出 Model Card）与完整优化器续训 |
-| **第十二章 复现与多卡分布式** | ✅ | ✅ | — | — | 🚧 | 配置核查与分桶采样（4 项单测）已验；多卡 DeepSpeed/FSDP 实训待实跑 |
+| **第十一章 手写 ViT/CLIP/MiniLLaVA** | ✅ | ✅ | — | ✅ | — | RTX 4060 8GB 已跑通合成集（训练前后对照 `0% → 100%`）+ **真实 CIFAR-10 自然图像**（`124.1s`，`acc=27.7%`，自动导出 Model Card）+ **HF `PreTrainedModel` 标准导出重载（`max_diff=0`）** |
+| **第十二章 复现与多卡分布式** | ✅ | ✅ | — | ✅ | 🚧 | 已通过 `ddp_minillava_train.py` 复用第 11 章 `MiniLLaVA` 跑通单卡分桶训练（`2.1s`, `100%`）；多卡 DeepSpeed/FSDP 实训待多卡机器实跑 |
 | **Extra01～03（OCR/多图/长图）** | ✅ | ✅ | — | — | — | 策略拆解、Prompt 与切块代码已补齐 |
 | **Extra04（单卡 24GB 配方）** | ✅ | ✅ | — | 🚧 | — | `ms-swift` + `vLLM` 配方待单卡 24GB 实测 |
-| **[旗舰项目：文档问答三路线](./projects/docqa_flagship/README.md)** | ✅ | ✅ | 🚧 | ✅ | — | RTX 4060 8GB 已跑通 `DocQA-Flagship v1.1.0`（16 题）四路线对照（`full_page 87.5%` / `auto_crop 93.8%` / `crop_zoom 93.8%` / `ocr_assist 100.0%`）并归档全部原始 JSONL；附 PDF 拆页 Web Demo；24GB `vLLM` 与真实 API 待补 |
+| **[旗舰项目：文档问答多路线](./projects/docqa_flagship/README.md)** | ✅ | ✅ | 🚧 | ✅ | — | RTX 4060 8GB 已跑通 `DocQA-Flagship v1.1.0`（16 题）**五路线**对照（`full_page 87.5%` / `auto_crop 93.8%` / `real_ocr 75.0%` / `crop_zoom 93.8%` / `ocr_assist 100.0%`）并归档全部 80 条原始 JSONL；附 PDF 拆页 Web Demo；24GB `vLLM` 与真实 API 待补 |
 
 ---
 

@@ -31,7 +31,7 @@ if str(_DOCS) not in sys.path:
 
 from learner_io import to_data_url
 
-ROUTES = ("full_page", "ocr_assist", "crop_zoom", "auto_crop")
+ROUTES = ("full_page", "ocr_assist", "real_ocr", "crop_zoom", "auto_crop")
 
 
 def crop_png_normalized(image_path: Path, bbox: list[float]) -> str:
@@ -132,12 +132,35 @@ def parse_predicted_crop(raw_text: str, num_pages: int) -> tuple[int, list[float
     return 1, [0.0, 0.0, 1.0, 1.0], False
 
 
+_REAL_OCR_ENGINE = None
+
+
+def extract_real_ocr_blocks(img_path: Path) -> list[dict]:
+    """调用本地开源 RapidOCR (ONNX) 真实识别整页文本与边界框（非预填模拟 OCR）。"""
+    global _REAL_OCR_ENGINE
+    if _REAL_OCR_ENGINE is None:
+        try:
+            from rapidocr_onnxruntime import RapidOCR  # type: ignore
+        except ImportError as exc:
+            raise RuntimeError("real_ocr 路线需要安装本地 OCR 引擎：pip install rapidocr-onnxruntime") from exc
+        _REAL_OCR_ENGINE = RapidOCR()
+    result, _ = _REAL_OCR_ENGINE(str(img_path))
+    blocks: list[dict] = []
+    for item in result or []:
+        box, text, score = item[0], str(item[1]), float(item[2])
+        xs = [int(pt[0]) for pt in box]
+        ys = [int(pt[1]) for pt in box]
+        blocks.append({"bbox": [min(xs), min(ys), max(xs), max(ys)], "text": text, "score": round(score, 3)})
+    return blocks
+
+
 def build_messages_for_route(
     record: dict,
     dataset_dir: Path,
     route: str,
     *,
     override_crop: tuple[int, list[float]] | None = None,
+    ocr_extractor=None,
 ) -> list[dict]:
     """根据所选路线构造统一 OpenAI 兼容多模态 messages。"""
     if route not in ROUTES:
@@ -153,7 +176,15 @@ def build_messages_for_route(
             ocr_lines = [f"- {b['bbox']} {b['text']}" for b in blocks]
             content.append({
                 "type": "text",
-                "text": f"第 {idx} 页 OCR 参考（可能含少量识别误差，请以原图为准）：\n" + "\n".join(ocr_lines),
+                "text": f"第 {idx} 页 OCR 参考（模拟 OCR 上界，请以原图为准）：\n" + "\n".join(ocr_lines),
+            })
+        elif route == "real_ocr":
+            extractor = ocr_extractor or extract_real_ocr_blocks
+            blocks = extractor(img_path)
+            ocr_lines = [f"- {b['bbox']} {b['text']}" for b in blocks] if blocks else ["（OCR 未检出有效文本）"]
+            content.append({
+                "type": "text",
+                "text": f"第 {idx} 页本地 RapidOCR 真实识别结果（可能含漏识或误识，请结合原图核对）：\n" + "\n".join(ocr_lines),
             })
 
     if route in ("crop_zoom", "auto_crop"):
@@ -404,7 +435,13 @@ def run_benchmark(
                 loc_raw = _invoke(loc_msgs, rec)
                 pred_page, pred_bbox, crop_parsed = parse_predicted_crop(loc_raw, len(rec["pages"]))
                 predicted_crop = (pred_page, pred_bbox)
-            messages = build_messages_for_route(rec, dataset_dir, route, override_crop=predicted_crop)
+            messages = build_messages_for_route(
+                rec,
+                dataset_dir,
+                route,
+                override_crop=predicted_crop,
+                ocr_extractor=(lambda _p: [{"bbox": [0, 0, 10, 10], "text": "DRY_RUN_OCR"}]) if (dry_run and route == "real_ocr") else None,
+            )
             if dry_run:
                 pred = rec["reference"]
             else:

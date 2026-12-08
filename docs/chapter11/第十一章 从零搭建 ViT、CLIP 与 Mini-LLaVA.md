@@ -244,6 +244,8 @@ python -m unittest discover -s docs/chapter11/code/tests -v
 | `mini_llava.py` | `--stage1-epochs 15 --stage2-epochs 20 --save-dir ...` | `16.79s` | `normal loss=0.0296 (acc=97.5%)`，`swapped=3.1478`，`zero=2.3659`，重载 `max_diff=0.00e+00` |
 | `mini_llava.py` | `--resume-from ... --stage1-epochs 1 --stage2-epochs 2` | `8.30s` | `normal loss=0.0145 (acc=100.0%)`，`swapped=3.1791`，`zero=2.5627`（完整优化器状态恢复） |
 | `mini_llava.py` | `--cifar10-dir ... --max-train 5000 --max-test 1000 --stage1-epochs 3 --stage2-epochs 18 --unfreeze-vision-stage2 --save-dir ...` | `124.1s` | 真实 10 类自然图像（随机基线 10%）：留出集 `acc=27.7%`，`normal=0.9454 < swapped=1.4101 < zero=1.6261`，重载 `max_diff=0.00e+00`，自动生成 Hugging Face 风格 Model Card `README.md` |
+| `hf_export_minillava.py` | `--ckpt output/minillava_gpu_ckpt --export-dir output/minillava_hf_export` | `< 3s` | 导出为标准 `Transformers PreTrainedModel` 并重载验收 `max_diff=0.00e+00` |
+| `../chapter12/code/ddp_minillava_train.py` | `--epochs 8 --batch-size 32` | `2.1s` | 第 12 章统一多卡/单卡脚本复用 `MiniLLaVA` + 分桶采样，留出集 `acc=100.0%` |
 
 ## 参考文献
 

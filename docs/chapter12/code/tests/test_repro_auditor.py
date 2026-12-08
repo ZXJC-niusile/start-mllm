@@ -24,6 +24,14 @@ class ReproAuditorTests(unittest.TestCase):
         self.assertEqual(cfg["zero_optimization"]["stage"], 2)
         self.assertTrue(cfg["bf16"]["enabled"])
 
+    def test_ddp_minillava_plan_math(self):
+        ddp_spec = importlib.util.spec_from_file_location("ddp_minillava_train", CODE_DIR / "ddp_minillava_train.py")
+        ddp_mod = importlib.util.module_from_spec(ddp_spec)
+        ddp_spec.loader.exec_module(ddp_mod)
+        plan = ddp_mod.build_ddp_plan(world_size=4, batch_size=8, grad_accum=2)
+        self.assertEqual(plan["global_batch_size"], 64)
+        self.assertTrue(plan["distributed"])
+
 
 if __name__ == "__main__":
     unittest.main()
