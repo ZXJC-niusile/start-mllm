@@ -159,16 +159,29 @@ def filter_ocr_blocks_for_question(
     question: str,
     *,
     max_chars: int = 900,
+    reference: str | None = None,
 ) -> tuple[list[dict], dict]:
-    """按问题关键词相关性与字符预算筛选 OCR 块，防止长页全量 OCR 撑爆 8GB 显存。"""
+    """按问题关键词相关性与逐页字符预算筛选 OCR 块，并输出可审计的块 ID 与文本证据追踪。"""
     raw_count = len(blocks)
+    raw_texts = [str(b.get("text", "")) for b in blocks]
     if max_chars <= 0 or not blocks:
-        total_chars = sum(len(str(b.get("text", ""))) for b in blocks)
-        return blocks, {"raw_blocks": raw_count, "kept_blocks": raw_count, "kept_chars": total_chars}
+        total_chars = sum(len(t) for t in raw_texts)
+        stats = {
+            "raw_blocks": raw_count,
+            "kept_blocks": raw_count,
+            "kept_chars": total_chars,
+            "kept_block_ids": list(range(raw_count)),
+            "kept_texts": raw_texts,
+        }
+        if reference:
+            ref_low = reference.strip().lower()
+            in_raw = any(ref_low in t.lower() for t in raw_texts)
+            stats["reference_in_raw_ocr"] = in_raw
+            stats["reference_in_kept_ocr"] = in_raw
+        return blocks, stats
 
     # 提取问题中的英文/数字 token 与中文词元作为相关性线索
     tokens = {t.lower() for t in re.findall(r"[A-Za-z0-9][A-Za-z0-9._-]*", question) if len(t) >= 2}
-    # 补充拆分连字符（如 NODE-024 -> node, 024）
     for tok in list(tokens):
         for part in re.split(r"[-_./]", tok):
             if len(part) >= 2:
@@ -179,11 +192,9 @@ def filter_ocr_blocks_for_question(
         txt = str(b.get("text", ""))
         low = txt.lower()
         hits = sum(2.0 if t in low else 0.0 for t in tokens)
-        # 轻度保留页眉（前 2 块）与页脚（后 2 块），防止漏掉标题/尾注
         pos_bonus = 0.5 if (idx < 2 or idx >= raw_count - 2) else 0.0
         scored.append((hits + pos_bonus, idx, b))
 
-    # 按得分降序挑块直到达到字符预算，再按原阅读顺序排回
     scored.sort(key=lambda x: (-x[0], x[1]))
     chosen_indices: list[int] = []
     used_chars = 0
@@ -198,8 +209,33 @@ def filter_ocr_blocks_for_question(
 
     chosen_indices.sort()
     kept = [blocks[i] for i in chosen_indices]
-    kept_chars = sum(len(str(b.get("text", ""))) for b in kept)
-    return kept, {"raw_blocks": raw_count, "kept_blocks": len(kept), "kept_chars": kept_chars}
+    kept_texts = [str(b.get("text", "")) for b in kept]
+    kept_chars = sum(len(t) for t in kept_texts)
+    stats = {
+        "raw_blocks": raw_count,
+        "kept_blocks": len(kept),
+        "kept_chars": kept_chars,
+        "kept_block_ids": chosen_indices,
+        "kept_texts": kept_texts,
+    }
+    if reference:
+        ref_low = reference.strip().lower()
+        stats["reference_in_raw_ocr"] = any(ref_low in t.lower() for t in raw_texts)
+        stats["reference_in_kept_ocr"] = any(ref_low in t.lower() for t in kept_texts)
+    return kept, stats
+
+
+def attribute_ocr_failure(correct: bool, ocr_stats: dict | None) -> str:
+    """基于筛选前后证据自动归因：ok / ocr_engine_error / filter_dropped_evidence / model_reasoning_error。"""
+    if correct:
+        return "ok"
+    if not ocr_stats or "reference_in_raw_ocr" not in ocr_stats:
+        return "unknown"
+    if not ocr_stats.get("reference_in_raw_ocr"):
+        return "ocr_engine_error"
+    if not ocr_stats.get("reference_in_kept_ocr"):
+        return "filter_dropped_evidence"
+    return "model_reasoning_error"
 
 
 def build_messages_for_route(
@@ -231,11 +267,28 @@ def build_messages_for_route(
         elif route == "real_ocr":
             extractor = ocr_extractor or extract_real_ocr_blocks
             raw_blocks = extractor(img_path)
-            blocks, st = filter_ocr_blocks_for_question(raw_blocks, record["question"], max_chars=max_ocr_chars)
+            blocks, st = filter_ocr_blocks_for_question(
+                raw_blocks,
+                record["question"],
+                max_chars=max_ocr_chars,
+                reference=record.get("reference"),
+            )
             if ocr_stats_out is not None:
                 ocr_stats_out["raw_blocks"] = ocr_stats_out.get("raw_blocks", 0) + st["raw_blocks"]
                 ocr_stats_out["kept_blocks"] = ocr_stats_out.get("kept_blocks", 0) + st["kept_blocks"]
                 ocr_stats_out["kept_chars"] = ocr_stats_out.get("kept_chars", 0) + st["kept_chars"]
+                ocr_stats_out.setdefault("pages", []).append({
+                    "page": idx,
+                    "kept_block_ids": st["kept_block_ids"],
+                    "kept_texts": st["kept_texts"],
+                })
+                if "reference_in_raw_ocr" in st:
+                    ocr_stats_out["reference_in_raw_ocr"] = bool(
+                        ocr_stats_out.get("reference_in_raw_ocr") or st["reference_in_raw_ocr"]
+                    )
+                    ocr_stats_out["reference_in_kept_ocr"] = bool(
+                        ocr_stats_out.get("reference_in_kept_ocr") or st["reference_in_kept_ocr"]
+                    )
             ocr_lines = [f"- {b['bbox']} {b['text']}" for b in blocks] if blocks else ["（OCR 未检出有效文本）"]
             content.append({
                 "type": "text",
@@ -537,6 +590,7 @@ def run_benchmark(
                 row["crop_parsed"] = crop_parsed
             if ocr_stats:
                 row["ocr_stats"] = ocr_stats
+                row["ocr_attribution"] = attribute_ocr_failure(row["correct"], ocr_stats)
             rows.append(row)
         except Exception as exc:
             elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)

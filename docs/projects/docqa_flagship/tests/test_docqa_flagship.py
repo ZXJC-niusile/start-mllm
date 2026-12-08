@@ -116,9 +116,26 @@ class DocQAFlagshipTests(unittest.TestCase):
             # 验证 OCR 关键词筛选与字符预算不会丢掉命中问题的关键行
             many_blocks = [{"bbox": [0, i * 10, 100, i * 10 + 8], "text": f"FILLER ROW {i:03d} DATA 12345"} for i in range(40)]
             many_blocks[23] = {"bbox": [0, 230, 200, 240], "text": "NODE-024 CHECK-CODE CHK-7391"}
-            kept, st = bench_mod.filter_ocr_blocks_for_question(many_blocks, "NODE-024 的 CHECK-CODE 是什么？", max_chars=240)
+            kept, st = bench_mod.filter_ocr_blocks_for_question(
+                many_blocks,
+                "NODE-024 的 CHECK-CODE 是什么？",
+                max_chars=240,
+                reference="CHK-7391",
+            )
             self.assertLess(st["kept_blocks"], st["raw_blocks"])
             self.assertTrue(any("CHK-7391" in b["text"] for b in kept))
+            self.assertIn(23, st["kept_block_ids"])
+            self.assertTrue(st["reference_in_raw_ocr"])
+            self.assertTrue(st["reference_in_kept_ocr"])
+            self.assertEqual(bench_mod.attribute_ocr_failure(False, st), "model_reasoning_error")
+            self.assertEqual(
+                bench_mod.attribute_ocr_failure(False, {"reference_in_raw_ocr": True, "reference_in_kept_ocr": False}),
+                "filter_dropped_evidence",
+            )
+            self.assertEqual(
+                bench_mod.attribute_ocr_failure(False, {"reference_in_raw_ocr": False, "reference_in_kept_ocr": False}),
+                "ocr_engine_error",
+            )
 
     def test_dry_run_fails_with_nonzero_exit_on_missing_image(self):
         import subprocess

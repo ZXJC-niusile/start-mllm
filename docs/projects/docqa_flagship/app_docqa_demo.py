@@ -79,6 +79,7 @@ def answer_document_question(
     *,
     max_ocr_chars: int = DEFAULT_MAX_OCR_CHARS,
     ocr_extractor=None,
+    reference: str | None = None,
 ) -> dict:
     """按 full_page / auto_crop / real_ocr 路线执行一次端到端文档问答。"""
     if route not in SUPPORTED_DEMO_ROUTES:
@@ -97,6 +98,7 @@ def answer_document_question(
         "evidence_page": 1,
         "crop_bbox": [0.0, 0.0, 1.0, 1.0],
         "question": question.strip(),
+        "reference": reference,
         "ocr_blocks": {},
     }
 

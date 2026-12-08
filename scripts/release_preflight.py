@@ -65,6 +65,23 @@ def main() -> int:
     rt = _detect_runtime_device()
     gpu_or_cpu = rt["device"]
 
+    if args.gpu_smoke and not rt["cuda_available"]:
+        err_msg = f"--gpu-smoke requires an available CUDA GPU, but detected device={rt['device']}"
+        payload = {
+            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+            "python": sys.version.split()[0],
+            "runtime": rt,
+            "docqa_routes_executed": [],
+            "overall": "fail",
+            "error": err_msg,
+            "steps": [],
+        }
+        print(f"ERROR: {err_msg}", file=sys.stderr)
+        if args.report:
+            args.report.parent.mkdir(parents=True, exist_ok=True)
+            args.report.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        return 2
+
     steps: list[tuple[str, list[str], str]] = [
         ("docs_links_and_fences", [py, "scripts/check_docs.py"], "cpu"),
         ("offline_unit_tests", [py, "scripts/run_tests.py"], "cpu"),

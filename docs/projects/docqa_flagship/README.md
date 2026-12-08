@@ -107,28 +107,33 @@ python docs/projects/docqa_flagship/run_docqa_benchmark.py --compare \
 > - 引入问题关键词筛选（`--max-ocr-chars 900`，**逐页**字符预算）+ 图像最长边上限（`--max-image-side 1280`）+ 逐题 `empty_cache()` 后，**2 例 CUDA OOM（`docqa-013` / `docqa-014`）彻底清零**，峰值显存从 **`12067.1 MiB` 骤降至 `5056.0 MiB`（-58.1%）**，P95 延迟从 `94.8s` 降至 `36.0s`（-62.0%）。
 > - 筛选统计口径说明：归档 JSONL 的 `ocr_stats` 记录了每题筛选前后的块数与字符数（可确认 `docqa-013` 从 221 块筛至 28 块后正确答出 `CHK-7391`，且 `docqa-007`/`009` 保留了全部 OCR 块，错答源自 RapidOCR 对噪点扫描图本身的字符误识）；由于未把筛选后的整段 OCR 原文落盘，若需逐字审计每一题的筛选保留率，可单独打印 `filter_ocr_blocks_for_question` 输出核对。
 
-### 启动端到端 PDF 拆页与路线对比 Web Demo（已实测单页 & 多页 PDF）
+### 启动端到端 PDF 拆页与路线对比 Web Demo（12 题 PDF 扩展集 + OCR 证据追踪实测）
 
-仓库自带 2 份可再分发样例 PDF（由 [build_pdf_ext_dataset.py](./build_pdf_ext_dataset.py) 确定性生成，保留原 16 题为回归集）：
-- 单页密集账单：[sample_single_table.pdf](./samples/sample_single_table.pdf)（1 页，含 `SKU-020` 微缩行与底部审计码）
-- 两页扫描审计：[sample_multipage_audit.pdf](./samples/sample_multipage_audit.pdf)（2 页，含跨页求和与第 2 页低对比度审计员编号）
+仓库自带 **4 份可再分发样例 PDF（6 页 / 12 题，4 类 × 3 题）**（由 [build_pdf_ext_dataset.py](./build_pdf_ext_dataset.py) 确定性生成，保留原 16 题 PNG 为回归集）：
+- 单页密集账单：[sample_single_table.pdf](./samples/sample_single_table.pdf)（1 页，微缩行与双尾注码）
+- 两页扫描审计：[sample_multipage_audit.pdf](./samples/sample_multipage_audit.pdf)（2 页，跨页汇总与第 2 页低对比度审计员码）
+- 单页低清扫描：[sample_low_contrast_scan.pdf](./samples/sample_low_contrast_scan.pdf)（1 页，灰底噪点关税与微缩徽章/令牌）
+- 两页硬件采购：[sample_procurement_2p.pdf](./samples/sample_procurement_2p.pdf)（2 页，微缩行、跨页合计与第 2 页归档码）
 
-启动命令（界面清晰标明最多 4 页、150 DPI、`1280px` 图像上限与 `900` 字符 OCR 预算）：
+启动命令（界面清晰标明最多 4 页、150 DPI、`1280px` 图像上限与逐页 `900` 字符 OCR 预算）：
 
 ```bash
 pip install gradio pymupdf rapidocr-onnxruntime
 python docs/projects/docqa_flagship/app_docqa_demo.py --backend transformers --model Qwen/Qwen3-VL-2B-Instruct --max-pages 4 --max-image-side 1280 --max-ocr-chars 900
 ```
 
-**RTX 4060 8GB 端到端 PDF 拆页（PyMuPDF 150 DPI）+ 三路线实测结果**（峰值显存 `6665.5 MiB`，0 OOM；原始归档：[results_full_page.jsonl](./results/rtx4060_qwen3_vl_2b_pdf_ext/results_full_page.jsonl) · [results_auto_crop.jsonl](./results/rtx4060_qwen3_vl_2b_pdf_ext/results_auto_crop.jsonl) · [results_real_ocr.jsonl](./results/rtx4060_qwen3_vl_2b_pdf_ext/results_real_ocr.jsonl)）：
+**RTX 4060 8GB 端到端 PDF 拆页（PyMuPDF 150 DPI）+ 12 题三路线实测结果**（0 报错；逐题答案、分路线显存与 OCR 筛选证据块 `kept_block_ids / kept_texts / ocr_attribution` 已全部归档：[results_full_page.jsonl](./results/rtx4060_qwen3_vl_2b_pdf_ext/results_full_page.jsonl) · [results_auto_crop.jsonl](./results/rtx4060_qwen3_vl_2b_pdf_ext/results_auto_crop.jsonl) · [results_real_ocr.jsonl](./results/rtx4060_qwen3_vl_2b_pdf_ext/results_real_ocr.jsonl)）：
 
-| 路线 | 总准确率 | `pdf-ext-001` (1p 小字表) | `pdf-ext-002` (1p 尾注码) | `pdf-ext-003` (2p 跨页算术) | `pdf-ext-004` (2p 扫描微缩码) | P50 (ms) | P95 (ms) |
-| --- | --- | :---: | :---: | :---: | :---: | ---: | ---: |
-| `full_page`（`1280px`） | **50.0%** (2/4) | ✅ `461.50` | ❌ `E5L-4823-M3` | ✅ `400.0` | ❌ `AUD-7104-09` | `1583.3` | `2863.1` |
-| `auto_crop`（两阶段裁剪） | **50.0%** (2/4) | ✅ `461.50` | ❌ `E5L-4823-M3` | ✅ `400` | ❌ `AUD-7104-09` | `4798.1` | `8969.4` |
-| `real_ocr`（8GB 预算筛选） | **75.0%** (3/4) | ✅ `461.50` | ❌ `BIL-4829-H3` | ✅ `400` | **✅ `AUD-7104-Q9`** | `10047.7` | `19839.1` |
+| 路线 | 总准确率 | 错误数 | `pdf_tiny_table` | `pdf_fine_footer` | `pdf_low_contrast_scan` | `pdf_cross_page` | P50 (ms) | P95 (ms) | 峰值显存 (CUDA) |
+| --- | --- | ---: | :---: | :---: | :---: | :---: | ---: | ---: | ---: |
+| `full_page`（`1280px`） | **25.0%** (3/12) | 0 | 2/3 | 0/3 | 0/3 | 1/3 | `1320.5` | `2799.2` | `5459.5 MiB` |
+| `auto_crop`（两阶段自主裁剪） | **33.3%** (4/12) | 0 | 2/3 | 0/3 | **1/3** | 1/3 | `8004.9` | `13052.6` | `6665.5 MiB` |
+| `real_ocr`（逐页 900 字符筛选） | **58.3%** (7/12) | 0 | 2/3 | **1/3** | **1/3** | **3/3** | `14563.4` | `33648.7` | `6791.9 MiB` |
 
-> **逐题增益拆解**：在两页低对比度扫描 PDF（`pdf-ext-004`）上，`full_page` 与 `auto_crop` 均把 `Q` 误读为 `0`（`AUD-7104-09`），**加预算筛选后的 `real_ocr` 成功纠回 `AUD-7104-Q9`**，总准确率从 `50%` 提升至 `75%`，代价是 P50 增加 `+8.5s`、P95 增加 `+17.0s`，且峰值显存稳定控制在 `6.5 GiB` 内。
+> **OCR 证据自动归因与按题型选路线建议**：
+> - **跨页汇总与跨页微缩定位（`pdf_cross_page`）**：预算 `real_ocr` 将准确率从 `1/3` 提升至 **`3/3`**（成功救回 `pdf-ext-011` `AUD-7104-Q9` 与 `pdf-ext-012` `5266.00+734.00=6000.00`），是跨页 PDF 的首选路线。
+> - **低清扫描与极小尾注（`pdf_low_contrast_scan` / `pdf_fine_footer`）**：`auto_crop` 与 `real_ocr` 互补——`auto_crop` 救回了 `pdf-ext-008`（`QCB-5271-R4`，RapidOCR 误识为 `OCD-5271-84`），`real_ocr` 救回了 `pdf-ext-006`（`PRC-2947-Z5`）与 `pdf-ext-007`（`138.40`）。
+> - **5 例 `real_ocr` 错题自动归因**：`ocr_engine_error` 3 例（`004/005/008`，引擎本身误识）、`filter_dropped_evidence` 1 例（`002`，逐页 900 字符预算裁掉了 `SKU-026` 行）、`model_reasoning_error` 1 例（`009`，OCR 已保留 `GRT-8392-W6` 但 2B 模型仍受原图视觉模糊干扰答成 `GRT-8392-46`）。
 
 #### 2）24GB 单卡 `Qwen/Qwen3-VL-4B-Instruct`（`vLLM` 路线，🚧 待 24GB Linux 单卡实跑回填）
 
