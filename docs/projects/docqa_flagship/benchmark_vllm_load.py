@@ -74,6 +74,7 @@ def run_load_test(
     *,
     num_requests: int = 12,
     concurrency: int = 4,
+    warmup_requests: int = 0,
     base_url: str | None = None,
     api_key: str | None = None,
     model_id: str | None = None,
@@ -83,6 +84,8 @@ def run_load_test(
 ) -> dict:
     if num_requests <= 0 or concurrency <= 0:
         raise ValueError("num_requests 与 concurrency 必须为正整数")
+    if warmup_requests < 0:
+        raise ValueError("warmup_requests 必须 >= 0")
 
     import urllib.request
 
@@ -150,10 +153,19 @@ def run_load_test(
                 "error": str(exc),
             }
 
+    for w_idx in range(warmup_requests):
+        worker(-(w_idx + 1))
+
     wall_t0 = time.perf_counter()
     with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as pool:
         records = list(pool.map(worker, range(num_requests)))
     wall_s = time.perf_counter() - wall_t0
+
+    summary = summarize_load(records, wall_s, concurrency)
+    summary["warmup_requests"] = warmup_requests
+    summary["model"] = model_id or ("mock" if mock else "")
+    summary["image"] = str(image_path.as_posix()) if image_path is not None else None
+    summary["max_tokens"] = max_tokens
 
     if output_path is not None:
         output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -161,7 +173,9 @@ def run_load_test(
             "\n".join(json.dumps(r, ensure_ascii=False) for r in records) + "\n",
             encoding="utf-8",
         )
-    return summarize_load(records, wall_s, concurrency)
+        summary_path = output_path.with_suffix(".summary.json")
+        summary_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return summary
 
 
 def main() -> int:
@@ -170,6 +184,7 @@ def main() -> int:
     parser.add_argument("--question", default="请提取图中总金额，只返回数字。")
     parser.add_argument("--num-requests", type=int, default=12)
     parser.add_argument("--concurrency", type=int, default=4)
+    parser.add_argument("--warmup", type=int, default=0, help="正式计时前运行的预热请求数（不计入压测统计）")
     parser.add_argument("--base-url", default=None)
     parser.add_argument("--api-key", default=None)
     parser.add_argument("--model", default=None)
@@ -183,6 +198,7 @@ def main() -> int:
         args.question,
         num_requests=args.num_requests,
         concurrency=args.concurrency,
+        warmup_requests=args.warmup,
         base_url=args.base_url,
         api_key=args.api_key,
         model_id=args.model,

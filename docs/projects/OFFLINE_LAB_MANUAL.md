@@ -43,8 +43,8 @@ python docs/chapter8/app/visual_agent_reference.py \
 | 验收项 | 实测参考基线（RTX 4060 8GB） | 你的验收结果 |
 | --- | --- | :---: |
 | 离线五路线冒烟 | 9/9 PASS（CPU） | ⬜ |
-| HTTP 串行压测 (`c=1`, 6 req) | `errors=0`，`QPS≈1.83`，`queue_p50=0.0 ms`，`infer_p50≈385 ms`，显存 `4154.7 MiB` | ⬜ |
-| HTTP 并发 2 压测 (`c=2`, 6 req) | `errors=0`，`QPS≈2.53`，`queue_p50≈379 ms`，`infer_p50≈388 ms`，显存 `4154.7 MiB` | ⬜ |
+| HTTP 串行压测 (`c=1`, `warmup=1`, 6 req) | `errors=0`，`QPS≈2.55`，`queue_p50=0.0 ms`，`infer_p50≈383 ms`，显存 `4154.7 MiB` | ⬜ |
+| HTTP 并发 2 压测 (`c=2`, `warmup=1`, 6 req) | `errors=0`，`QPS≈2.51`，`queue_p50≈383 ms`，`infer_p50≈390 ms`，显存 `4154.7 MiB` | ⬜ |
 | 视觉 Agent 三路径对照 | 归档 `rtx4060_visual_agent_traces.jsonl`，清晰区分直接回答、裁剪救回与降级回退 | ⬜ |
 
 ---

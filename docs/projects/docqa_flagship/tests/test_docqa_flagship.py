@@ -80,6 +80,11 @@ class DocQAFlagshipTests(unittest.TestCase):
             self.assertEqual(summary["ok"], 6)
             self.assertEqual(summary["errors"], 0)
             self.assertTrue(out_log.is_file())
+            summary_json = out_log.with_suffix(".summary.json")
+            self.assertTrue(summary_json.is_file())
+            saved = json.loads(summary_json.read_text(encoding="utf-8"))
+            self.assertIn("wall_seconds", saved)
+            self.assertIn("qps", saved)
 
     def test_auto_crop_parser_and_demo_pipeline(self):
         # 兼容 0..1 与 0..1000 归一化坐标
@@ -167,7 +172,10 @@ class DocQAFlagshipTests(unittest.TestCase):
         import serve_transformers_http as srv
 
         engine = srv.InferenceEngine("mock-model", max_image_side=1280, mock=True)
-        server = srv.make_http_server("127.0.0.1", 0, engine)
+        try:
+            server = srv.make_http_server("127.0.0.1", 0, engine)
+        except PermissionError:
+            self.skipTest("Loopback socket binding restricted in this sandbox")
         port = server.server_address[1]
         t = threading.Thread(target=server.serve_forever, daemon=True)
         t.start()
